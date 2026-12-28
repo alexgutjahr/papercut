@@ -64,21 +64,22 @@ pub struct TaskReport {
     /// The new document, once an upload is done.
     @std.Json(omit_empty: true)
     pub document_id: Option<u64>
-    /// Why the task failed.
+    /// Why the task failed, or why an upload is done without a new document, for example because
+    /// Paperless split the file.
     @std.Json(omit_empty: true)
-    pub failure: Option<str>
+    pub reason: Option<str>
 }
 
-priv fn get_task(args: GetTaskArgs) -> TaskReport needs { paperless.Api } fails { paperless.Error } {
-    task_report(paperless.get_task(args.task_id.trim())?)
+priv fn get_task(args: GetTaskArgs) -> TaskReport needs { paperless.Api } fails { paperless.Error, Invalid } {
+    task_report(paperless.get_task(filled("task_id", args.task_id)?)?)
 }
 
 priv fn task_report(task: paperless.Task) -> TaskReport {
     let progress = task.progress()
-    TaskReport {
-        task_id: task.task_id.clone(),
-        progress,
-        document_id: if task.result_data is .Some(outcome) { outcome.document_id } else { .None },
-        failure: if progress == .Failed { .Some(task.failure()) } else { .None },
+    let (document_id, remark): (Option<u64>, Option<str>) = match task.result_data {
+        .Some(outcome) => (outcome.document_id, outcome.reason.clone()),
+        .None => (.None, .None),
     }
+    let reason: Option<str> = if progress == .Failed { .Some(task.failure()) } else { remark }
+    TaskReport { task_id: task.task_id.clone(), progress, document_id, reason }
 }

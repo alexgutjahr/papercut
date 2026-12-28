@@ -47,7 +47,7 @@ priv fn upload_document(move args: UploadArgs, context: Context) -> TaskReport
 
     let call = paperless.Call { method: .Post, path: "/api/documents/post_document/", body: .Form(form.finish()) }
     let task_id: str = paperless.fetch(move call)?
-    task_report(paperless.wait_for_task(task_id, args.wait_seconds * 1_000)?)
+    task_report(paperless.wait_for_task(task_id, args.wait_seconds * 1_000))
 }
 
 /// Paperless picks its parser by extension and content, and the name ends up in a header.

@@ -22,6 +22,9 @@ fn on(method: Method, target: str, status: u16, body: str) -> Step {
 
 fn on_get(target: str, body: str) -> Step { on(.Get, target, 200, body) }
 
+/// Expects a request for something the Paperless user has no permission to view.
+fn on_hidden(target: str) -> Step { on(.Get, target, 403, r#"{"detail":"You do not have permission to perform this action."}"#) }
+
 /// Expects a look at the task `id`, which has reached `status`.
 fn on_task(id: str, status: str, result: str) -> Step {
     on_get("/api/tasks/?task_id=$id", "{\"count\":1,\"next\":null,\"results\":[{\"task_id\":\"$id\",\"status\":\"$status\",\"result_data\":$result}]}")

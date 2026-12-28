@@ -87,7 +87,8 @@ pub struct Named {
     pub name: str
 }
 
-/// The names behind `ids`. An ID the Paperless user may not see has no entry.
+/// The names behind `ids`. What the Paperless user may not see has no entry, be it a single object or
+/// all of its kind.
 pub fn names_of(kind: Kind, ids: [u64]) -> Map<u64, str> needs { Api } fails { Error } {
     let names: Map<u64, str> = Map.new()
     let distinct: Vec<u64> = []
@@ -96,7 +97,10 @@ pub fn names_of(kind: Kind, ids: [u64]) -> Map<u64, str> needs { Api } fails { E
     let query = Query.new()
     query.set_ids(.IdIn, distinct)
     query.set_number(.PageSize, distinct.len())
-    let page = fetch<Page<Named>>(Call.get(kind.path(), query))?
+    let page = fetch<Page<Named>>(Call.get(kind.path(), query)) catch {
+        Error.Forbidden(_) => return names,
+        problem => fail problem,
+    }
     for item in page.results { names.insert(item.id, item.name.clone()) }
     names
 }

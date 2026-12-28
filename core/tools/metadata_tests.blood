@@ -52,7 +52,7 @@ test "new entries learn from filed documents, as in the web interface" {
 
 test "arguments that do not fit the kind are refused" {
     let cases: [(str, str)] = [
-        (r#"{"kind":"tag","name":" "}"#, "name must not be empty"),
+        (r#"{"kind":"tag","name":" "}"#, "name must not be blank"),
         (r#"{"kind":"tag","name":"a","path":"b"}"#, "path is only for storage paths"),
         (r#"{"kind":"storage_path","name":"a"}"#, "a storage path needs a path template"),
         (r#"{"kind":"correspondent","name":"a","parent":1}"#, "parent is only for tags"),

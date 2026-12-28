@@ -85,6 +85,34 @@ test "stateless headers must agree with the message" {
     }
 }
 
+// A proxy that filters by these headers must not be led astray, however odd the message. Of a
+// repeated name, the last one counts.
+test "no tool runs under another name than the headers say" {
+    let run = r#""name":"get_overview","arguments":{}"#
+    let odd_params: [str] = [
+        "$run,\"uri\":5,$META",
+        "\"name\":\"list_metadata\",$run,$META",
+        "\"n\\u0061me\":\"get_overview\",\"arguments\":{},$META",
+        "$run,$META,$META",
+        "$run,\"_meta\":{},$META",
+    ]
+    for params in odd_params {
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{$params}}"
+        for h in [stateless("tools/call", .Some("list_metadata")), stateless("tools/list", .None), classic("2025-11-25"), Headers {}] {
+            let answer = post(h, body)?
+            assert answer.status == 400 && answer.body.contains("-32020")
+        }
+        assert post(stateless("tools/call", .Some("get_overview")), body, on_overview())?.status == 200
+    }
+}
+
+test "older clients need no headers, but may not contradict the message either" {
+    let body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"get_overview\",\"arguments\":{}}}"
+    assert post(Headers { name: .Some("get_overview"), ..classic("2025-11-25") }, body, on_overview())?.status == 200
+    assert post(Headers { name: .Some("list_metadata"), ..classic("2025-11-25") }, body)?.status == 400
+    assert post(Headers { method: .Some("tools/list"), ..classic("2025-11-25") }, body)?.status == 400
+}
+
 test "stateless failures show in the HTTP status" {
     let unknown = post(stateless("no/such", .None), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"no/such\",\"params\":{$META}}")?
     assert unknown.status == 404 && unknown.body.contains("-32601")

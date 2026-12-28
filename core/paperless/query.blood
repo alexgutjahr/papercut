@@ -72,11 +72,6 @@ pub fn Query.set_number(mut q: Query, param: Param, value: u64) { q.set(param, "
 
 pub fn Query.set_flag(mut q: Query, param: Param, value: bool) { q.set(param, "$value") }
 
-/// Sets `param` when there is a value, and leaves the query alone otherwise.
-pub fn Query.set_some(mut q: Query, param: Param, value: Option<str>) {
-    if value is .Some(text) { q.set(param, text) }
-}
-
 /// Sets `param` to a comma-separated ID list, unless the list is empty.
 pub fn Query.set_ids(mut q: Query, param: Param, ids: [u64]) {
     if ids.len() == 0 { return }

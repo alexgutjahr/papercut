@@ -18,6 +18,18 @@ test "objects the Paperless user may not see are marked, not dropped" {
     assert shown.contains(r#""custom_fields":[{"name":"(private, ID 3)","data_type":"unknown","value":1}]"#)
 }
 
+test "a user without access to a kind of metadata can still read documents" {
+    let steps = [
+        paperless.on_get("/api/documents/1/", DOCUMENT),
+        paperless.on_get("/api/tags/?id__in=1%2C2&page_size=2", TAGS),
+        paperless.on_hidden("/api/correspondents/?id__in=4&page_size=1"),
+        paperless.on_hidden("/api/custom_fields/?page_size=1000"),
+    ]
+    let shown = answer(steps, "get_document", r#"{"id":1}"#)?
+    assert shown.contains(r#""correspondent":"(private, ID 4)","tags":["finance","tax"]"#)
+    assert shown.contains(r#"{"name":"(private, ID 1)","data_type":"unknown","value":"EUR119.00"}"#)
+}
+
 priv fn read_text(content: str, arguments: str) -> str fails { paperless.MissingRequests } {
     let document = std.json.object()
     document.push("id", std.json.Value.from_u64(1))

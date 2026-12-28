@@ -61,11 +61,14 @@ pub fn get_task(task_id: str) -> Task needs { Api } fails { Error } {
     page.results.remove(0) ?? fail Error.NotFound("no task has the ID $task_id, or it belongs to another Paperless user")
 }
 
-/// Looks at a task until it ends or `patience_ms` has passed, and returns its last state.
-pub fn wait_for_task(task_id: str, patience_ms: u64) -> Task needs { Api, std.sys.Clock } fails { Error } {
+/// Looks at a task until it ends or `patience_ms` has passed, and returns its last known state.
+///
+/// Paperless has accepted the work by now and goes on with it whether anyone looks or not. So a look
+/// that fails is not an error: the task counts as pending, and can be looked at again later.
+pub fn wait_for_task(task_id: str, patience_ms: u64) -> Task needs { Api, std.sys.Clock } {
     let timer = std.time.Timer.start()
     loop (wait_ms: u64 = FIRST_WAIT_MS) {
-        let task = get_task(task_id)?
+        let task = get_task(task_id) ?? break Task { task_id: task_id.clone(), status: "unknown", result_data: .None }
         let waited_ms = timer.elapsed_ms()
         if task.progress() != .Pending || waited_ms >= patience_ms { break task }
         std.sys.Clock.sleep(std.time.millis(std.num.min<u64>(wait_ms, patience_ms - waited_ms).to_i64()))

@@ -41,7 +41,7 @@ finds() { # letters in order, arguments
 
 # The things papercut leaves to people: custom fields and inbox tags.
 setup() { # path, body
-    curl --silent --fail --show-error --output /dev/null --header "Authorization: Token $PAPERLESS_TOKEN" --json "$2" "$paperless/$1/"
+    curl --silent --fail --show-error --output /dev/null --header "Authorization: Token $PAPERLESS_ADMIN_TOKEN" --json "$2" "$paperless/$1/"
 }
 
 page='BT /F1 18 Tf 20 40 Td (Electricity in March) Tj ET'
@@ -54,6 +54,7 @@ pdf=$(printf '%s\n' '%PDF-1.4' '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' '2 0
 
 setup custom_fields '{"name": "amount", "data_type": "monetary"}'
 setup custom_fields '{"name": "state", "data_type": "select", "extra_data": {"select_options": [{"label": "open"}, {"label": "paid"}]}}'
+setup custom_fields '{"name": "related", "data_type": "documentlink"}'
 
 call create_metadata '{"kind": "tag", "name": "finance"}'
 expect 'a tag is created' '.created and .name == "finance"'
@@ -76,12 +77,12 @@ bill=$(jq .document_id <<<"$result")
 call upload_document '{"filename": "garden.txt", "text": "Plant the tulips in October.", "title": "Garden note", "created": "2024-05-05", "wait_seconds": 60}'
 expect 'plain text is uploaded' '.progress == "done"'
 garden=$(jq .document_id <<<"$result")
-setup tags '{"name": "inbox", "is_inbox_tag": true}'
+setup tags '{"name": "inbox", "is_inbox_tag": true, "owner": null}'
 call upload_document '{"filename": "lease.txt", "text": "This lease covers the flat.", "title": "Lease", "created": "2025-07-01", "wait_seconds": 60}'
 expect 'a document reaches the inbox' '.progress == "done"'
 lease=$(jq .document_id <<<"$result")
 call upload_document '{"filename": "image.pdf", "content_base64": "AAAA", "wait_seconds": 60}'
-expect 'a broken file is reported' '.progress == "failed" and (.failure | length > 0)'
+expect 'a broken file is reported' '.progress == "failed" and (.reason | length > 0)'
 call upload_document "$(jq --null-input '{filename: "big.txt", text: ("a" * 1048577)}')"
 expect 'a file above the limit is refused' '.isError and (.content[0].text | contains("1 MB"))'
 
@@ -164,7 +165,11 @@ expect 'several changes happen at once' \
     '.correspondent == null and .title == "Power bill (March)" and (.tags | sort == ["energy", "finance"]) and [.custom_fields[].name] == ["state"]'
 call update_document "{\"id\": $bill, \"created\": \"yesterday\"}"
 expect 'a bad date is refused' '.isError and (.content[0].text | contains("created"))'
-call update_documents "{\"ids\": [$garden, $lease], \"add_tags\": [\"finance\"], \"document_type\": \"Invoice\", \"correspondent\": \"City Energy\", \"storage_path\": \"By year\"}"
+call update_document "{\"id\": $lease, \"add_tags\": [\"energy\"]}"
+expect 'a tag brings along the tags above it' '.tags | sort == ["energy", "finance", "inbox"]'
+call update_document "{\"id\": $lease, \"remove_tags\": [\"finance\"]}"
+expect 'and takes away the tags below it' '.tags == ["inbox"]'
+call update_documents "{\"ids\": [$garden, $lease], \"add_tags\": [\"energy\"], \"document_type\": \"Invoice\", \"correspondent\": \"City Energy\", \"storage_path\": \"By year\"}"
 expect 'many documents change together' '.done == ["tags", "correspondent", "document type", "storage path"] and .pending == [] and .failed == []'
 finds 'LG' '{"correspondent": "City Energy", "document_type": "Invoice", "storage_path": "By year", "tags": ["finance"]}'
 call update_documents "{\"ids\": [$garden, $lease], \"remove_tags\": [\"finance\"], \"correspondent\": null}"
@@ -173,6 +178,7 @@ call update_documents "{\"ids\": [$garden, $lease], \"remove_tags\": [\"finance\
 expect 'a change that is refused does not stop the others' \
     '.done == ["tags", "document type"] and [.failed[].change] == ["correspondent"] and (.failed[0].reason | contains("does not exist"))'
 finds 'P' '{"tags": ["finance"]}'
+finds 'P' '{"tags": ["energy"]}'
 call add_note "{\"id\": $lease, \"text\": \"Ends in June.\"}"
 expect 'a note is added' '[.notes[].text] == ["Ends in June."]'
 call upload_document '{"filename": "later.txt", "text": "Nobody waits for this one.", "wait_seconds": 0}'
@@ -184,11 +190,16 @@ expect 'an unknown task is an error' '.isError'
 
 # --- The trash.
 
+call update_document "{\"id\": $lease, \"set_custom_fields\": [{\"field\": \"related\", \"value\": [$garden]}]}"
+expect 'documents can be linked' "[.custom_fields[].value] == [[$garden]]"
 call trash_documents "{\"ids\": [$garden, 9999]}"
 expect 'each document has its own outcome' ".trashed == [$garden] and .failed[0].id == 9999"
 call list_trash '{}'
 expect 'the trash lists it' "[.documents[].id] == [$garden]"
 finds '' '{"text": "tulips"}'
+call update_document "{\"id\": $lease, \"title\": \"Lease (flat)\", \"set_custom_fields\": [{\"field\": \"amount\", \"value\": \"EUR900.00\"}]}"
+expect 'a link to a document in the trash is no obstacle' \
+    ".title == \"Lease (flat)\" and (.custom_fields | map({(.name): .value}) | add) == {amount: \"EUR900.00\", related: [$garden]}"
 call restore_documents "{\"ids\": [$garden]}"
 expect 'it comes back' ".restored == [$garden]"
 finds 'G' '{"title": "garden"}'

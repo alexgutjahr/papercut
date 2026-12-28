@@ -15,6 +15,20 @@ pub struct Invalid {
     pub message: str
 }
 
+/// A change that was made only in part, worded so the caller knows which part.
+@derive(Eq, Show)
+pub struct Unfinished {
+    pub message: str
+}
+
+/// `text` without the space around it, for the argument `name`. Paperless ignores a filter without a
+/// value, so a blank one would quietly match everything.
+priv fn filled(name: str, text: str) -> str fails { Invalid } {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { fail Invalid { message: "$name must not be blank" } }
+    trimmed
+}
+
 /// The name of `id`. Paperless hides objects its user may not see but still reports their IDs.
 priv fn name_or_private(names: Map<u64, str>, id: u64) -> str {
     names.get_cloned(id) ?? "(private, ID $id)"
@@ -193,7 +207,11 @@ priv fn field_readings(values: Vec<paperless.FieldValue>) -> Vec<FieldReading>
     needs { paperless.Api } fails { paperless.Error }
 {
     if values.is_empty() { return [] }
-    let fields = paperless.custom_fields()?
+    let fields = paperless.custom_fields() catch {
+        // As in `names_of`: the user may see a document without seeing what its fields are called.
+        paperless.Error.Forbidden(_) => [],
+        problem => fail problem,
+    }
     [field_reading(fields, v) for v in values]
 }
 

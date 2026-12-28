@@ -65,7 +65,7 @@ pub fn Server.handle(s: Server, move event: mcp.Event, mut session: mcp.Session)
     }
 }
 
-/// The parts of a message that decide how to treat it.
+/// The parts of a message that decide how to treat it, as far as they can be read.
 @derive(std.Json)
 priv struct Envelope {
     priv method: Option<str>
@@ -74,8 +74,6 @@ priv struct Envelope {
 
 @derive(std.Json)
 priv struct Envelope.Params {
-    priv name: Option<str>
-    priv uri: Option<str>
     @std.Json(rename: "_meta")
     priv meta: Option<Envelope.Meta>
 }
@@ -88,6 +86,23 @@ priv struct Envelope.Meta {
 
 priv fn Envelope.version(e: Envelope) -> Option<str> {
     e.params?.meta?.protocol_version.clone()
+}
+
+/// What a message does, which stateless MCP repeats in the headers.
+priv struct Subject {
+    /// The version in `_meta`, which only stateless messages have.
+    priv version: Option<str>
+    priv method: Option<str>
+    priv tool: Option<str>
+}
+
+/// For a tool call this is what the session is about to run. Two parsers can disagree about an odd
+/// message, so going by the envelope would let a call slip past the headers. Nothing else reaches
+/// Paperless, so for other messages the envelope will do.
+priv fn subject(e: Envelope, event: Option<mcp.Event>) -> Subject {
+    let .Some(.CallTool(call)) = event else { return Subject { version: e.version(), method: e.method.clone(), tool: .None } }
+    let version: Option<str> = if call.meta.protocol_version is .Some(v) { .Some(v.to_str()) } else { .None }
+    Subject { version, method: .Some("tools/call"), tool: .Some(call.name.clone()) }
 }
 
 /// One POSTed message, read but not answered yet. It holds what it needs of the request.
@@ -108,13 +123,12 @@ pub fn Server.read(s: Server, h: Headers, body: [u8]) -> Incoming fails { Answer
     }
     let envelope = std.json.decode_bytes<Envelope>(body) ?? Envelope { method: .None, params: .None }
     let stateless = envelope.version() is .Some(_) || h.speaks_stateless()
-    if stateless {
-        if header_mismatch(h, envelope) is .Some(reason) { fail refusal(400, ERROR_HEADER_MISMATCH, reason) }
-    } else if !(envelope.method is .Some("initialize")) {
+    if !stateless && !(envelope.method is .Some("initialize")) {
         let version = h.handshake_version() ?? fail refusal(400, jsonrpc.ERR_INVALID_REQUEST, "unsupported MCP-Protocol-Version")
         replay_handshake(mut session, version)
     }
     let event = session.feed(body)
+    if header_mismatch(h, subject(envelope, event)) is .Some(reason) { fail refusal(400, ERROR_HEADER_MISMATCH, reason) }
     Incoming { session, event, stateless }
 }
 
@@ -141,26 +155,21 @@ priv fn Headers.handshake_version(h: Headers) -> Option<mcp.Version> {
     mcp.Version.parse(raw.trim())
 }
 
-/// Why the headers contradict the message, if they do. Stateless MCP repeats the version, the
-/// method and the target in headers so that proxies can route on them; a mismatch must not pass.
-priv fn header_mismatch(h: Headers, e: Envelope) -> Option<str> {
-    let version = e.version() ?? return .None
-    if !header_equals(h.protocol_version, version) { return .Some("MCP-Protocol-Version must match the version in _meta") }
-    let method = e.method.clone() ?? return .None
-    if !header_equals(h.method, method) { return .Some("Mcp-Method must match the message's method") }
-    let .Some(params) = e.params else { return .None }
-    let target: Option<str> = match method {
-        "tools/call" | "prompts/get" => params.name.clone(),
-        "resources/read" => params.uri.clone(),
-        _ => .None,
+/// Why the headers contradict the message, if they do. Proxies route and filter by them, so they must
+/// never name anything but what runs. Stateless messages need all of them; others may leave them out.
+priv fn header_mismatch(h: Headers, s: Subject) -> Option<str> {
+    let required = s.version is .Some(_)
+    if s.version is .Some(version) && !repeats(h.protocol_version, version, required) {
+        return .Some("MCP-Protocol-Version must match the version in _meta")
     }
-    if target is .Some(value) && !header_equals(h.name, value) { return .Some("Mcp-Name must match the name or URI in the message") }
+    if s.method is .Some(method) && !repeats(h.method, method, required) { return .Some("Mcp-Method must match the message's method") }
+    if s.tool is .Some(tool) && !repeats(h.name, tool, required) { return .Some("Mcp-Name must match the name of the tool") }
     .None
 }
 
-priv fn header_equals(header: Option<str>, expected: str) -> bool {
-    let .Some(raw) = header else { return false }
-    decode_header(raw.trim()) == expected
+priv fn repeats(header: Option<str>, value: str, required: bool) -> bool {
+    let .Some(raw) = header else { return !required }
+    decode_header(raw.trim()) == value
 }
 
 /// Undoes the `=?base64?..?=` wrapping clients use for values a header cannot carry as they are.

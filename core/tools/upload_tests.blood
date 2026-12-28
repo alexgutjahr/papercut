@@ -30,7 +30,18 @@ test "without patience an upload returns its task" {
 
 test "a refused file is reported with the reason" {
     assert answer([on_upload(), paperless.on_task("t1", "failure", r#"{"duplicate_of":3}"#)], "upload_document", r#"{"filename":"a.txt","text":"hello"}"#)?
-        == r#"{"task_id":"t1","progress":"failed","failure":"it is a duplicate of document 3"}"#
+        == r#"{"task_id":"t1","progress":"failed","reason":"it is a duplicate of document 3"}"#
+}
+
+test "a file Paperless splits is done without a document" {
+    assert answer([on_upload(), paperless.on_task("t1", "success", r#"{"reason":"Barcode splitting complete!"}"#)], "upload_document", r#"{"filename":"a.txt","text":"hello"}"#)?
+        == r#"{"task_id":"t1","progress":"done","reason":"Barcode splitting complete!"}"#
+}
+
+// Paperless has the file by then. An error would make an agent upload it again.
+test "an accepted upload is never reported as an error" {
+    assert answer([on_upload(), paperless.on_hidden("/api/tasks/?task_id=t1")], "upload_document", r#"{"filename":"a.txt","text":"hello"}"#)?
+        == r#"{"task_id":"t1","progress":"pending"}"#
 }
 
 test "bad files are refused before anything is sent" {

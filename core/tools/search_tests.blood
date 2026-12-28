@@ -64,6 +64,18 @@ test "contradictory searches are refused before any request" {
     }
 }
 
+test "blank text is refused, because Paperless would leave the filter out" {
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
+        for name in ["text", "title", "query", "created_from", "created_to", "added_from", "added_to"] {
+            for blank in ["", " "] {
+                assert use_tool("search_documents", "{\"$name\":\"$blank\"}") == "error: Invalid arguments: $name must not be blank."
+            }
+        }
+        assert use_tool("list_metadata", r#"{"kind":"tag","name_contains":""}"#) == "error: Invalid arguments: name_contains must not be blank."
+        assert use_tool("get_task", r#"{"task_id":" "}"#) == "error: Invalid arguments: task_id must not be blank."
+    }
+}
+
 test "a misspelled argument is refused instead of ignored" {
     provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
         assert use_tool("search_documents", r#"{"tag":["finance"]}"#).contains("\"tag\"")

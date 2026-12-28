@@ -47,6 +47,7 @@ services:
       context: ..
       target: toolchain
     environment:
+      PAPERLESS_ADMIN_TOKEN: ${PAPERLESS_ADMIN_TOKEN:-}
       PAPERLESS_TOKEN: ${PAPERLESS_TOKEN:-}
       PAPERCUT_TOKEN: end-to-end-client-token
     volumes: ["..:/repo:ro"]

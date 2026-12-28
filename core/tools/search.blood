@@ -102,10 +102,10 @@ priv fn search_query(args: SearchArgs) -> paperless.Query
     if args.archive_serial_number is .Some(number) { query.set_number(.ArchiveSerialNumber, number) }
     for gap in args.missing { add_gap(gap, mut query) }
     if args.in_inbox is .Some(inside) { query.set_flag(.IsInInbox, inside) }
-    query.set_some(.CreatedFrom, args.created_from)
-    query.set_some(.CreatedTo, args.created_to)
-    query.set_some(.AddedFrom, args.added_from)
-    query.set_some(.AddedTo, args.added_to)
+    if args.created_from is .Some(date) { query.set(.CreatedFrom, filled("created_from", date)?) }
+    if args.created_to is .Some(date) { query.set(.CreatedTo, filled("created_to", date)?) }
+    if args.added_from is .Some(date) { query.set(.AddedFrom, filled("added_from", date)?) }
+    if args.added_to is .Some(date) { query.set(.AddedTo, filled("added_to", date)?) }
     if args.custom_field_query is .Some(expression) { query.set(.CustomFieldQuery, expression.encode()) }
     if ordering(args.order, ranked)? is .Some(key) { query.set(.Ordering, key) }
     query.set_number(.Page, args.page)
@@ -117,14 +117,14 @@ priv fn search_query(args: SearchArgs) -> paperless.Query
 /// results by relevance. It searches in one way at a time, and only `query` can narrow that down.
 priv fn add_search_terms(args: SearchArgs, mut query: paperless.Query) -> bool fails { Invalid } {
     let kinds: u64 = 0
-    if args.text is .Some(words) { kinds += 1; query.set(.Text, words) }
-    if args.title is .Some(words) { kinds += 1; query.set(.TitleSearch, words) }
+    if args.text is .Some(words) { kinds += 1; query.set(.Text, filled("text", words)?) }
+    if args.title is .Some(words) { kinds += 1; query.set(.TitleSearch, filled("title", words)?) }
     if args.similar_to is .Some(id) { kinds += 1; query.set_number(.MoreLikeId, id) }
     if kinds > 1 { fail Invalid { message: "use only one of text, title and similar_to" } }
     if args.query is .Some(expression) {
         if args.similar_to is .Some(_) { fail Invalid { message: "query cannot narrow down similar_to; use filters such as tags instead" } }
         kinds += 1
-        query.set(.Query, expression)
+        query.set(.Query, filled("query", expression)?)
     }
     kinds > 0
 }

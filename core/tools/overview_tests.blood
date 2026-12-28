@@ -20,6 +20,6 @@ test "a task report carries the document or the reason, never both" {
         ]),
     } {
         assert use_tool("get_task", r#"{"task_id":" t1 "}"#) == r#"{"task_id":"t1","progress":"done","document_id":12}"#
-        assert use_tool("get_task", r#"{"task_id":"t1"}"#) == r#"{"task_id":"t1","progress":"failed","failure":"Paperless gave no reason"}"#
+        assert use_tool("get_task", r#"{"task_id":"t1"}"#) == r#"{"task_id":"t1","progress":"failed","reason":"Paperless gave no reason"}"#
     }
 }

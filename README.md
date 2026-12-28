@@ -18,7 +18,7 @@ papercut is tested with Paperless-ngx 3.6.3. It is written in [Blood](https://bl
 
 You need Paperless-ngx running with Docker Compose.
 
-1. Create an API token in Paperless: open **My Profile** from the user menu and click the circular arrow next to **API Auth Token**. papercut can see and do what this user can, so consider a separate user for it.
+1. Create an API token in Paperless: open **My Profile** from the user menu and click the circular arrow next to **API Auth Token**. papercut can see and do what this user can, so consider [a separate user](#a-separate-paperless-user) for it.
 
 2. Add both tokens to the `.env` file next to your `docker-compose.yml`. The second one is a password for your agents that you make up, for example with `openssl rand -hex 32`:
 
@@ -113,6 +113,28 @@ Clients that prefer to start a server themselves can use standard input and outp
 | `delete` | Also move documents to the trash and bring them back.                                                      |
 
 Paperless empties its trash on its own, by default after 30 days. papercut cannot do that. It uses custom fields, inbox tags and workflows but cannot create them, and it has no access to users, permissions or mail settings.
+
+## A separate Paperless user
+
+With a user of its own, papercut does not see your documents until you share them with it. The exception are documents without an owner, such as those from the consumption folder: Paperless shows them to every user.
+
+1. In Paperless, open **Settings > Users & Groups** and add a user. The permissions it needs depend on the access level:
+
+   | Level    | View                                                                       | Add                                                           | Change   | Delete   |
+   | -------- | -------------------------------------------------------------------------- | ------------------------------------------------------------- | -------- | -------- |
+   | `read`   | Document, Note, Tag, Correspondent, DocumentType, StoragePath, CustomField |                                                               |          |          |
+   | `write`  | the same and PaperlessTask                                                 | Document, Note, Tag, Correspondent, DocumentType, StoragePath | Document |          |
+   | `delete` | the same and PaperlessTask                                                 | the same                                                      | Document | Document |
+
+2. Create its API token:
+
+   ```sh
+   docker compose exec webserver python3 manage.py drf_create_token <user name>
+   ```
+
+3. Share documents with it: select them in the document list and choose **Permissions**. For new documents, a [workflow](https://docs.paperless-ngx.com/usage/#workflows) can do this. With **View**, agents can read a document. With **Edit**, they can also change it and get suggestions for it. Only its owner can move it to the trash.
+
+Tags, correspondents and so on have owners too. Those that papercut may not see appear as `(private, ID 5)`.
 
 ## Settings
 

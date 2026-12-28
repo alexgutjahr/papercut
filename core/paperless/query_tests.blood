@@ -7,12 +7,11 @@ test "values are percent-encoded, so they cannot add parameters" {
     assert q.text() == "text=a%26page%3D9%20100%25%20f%C3%BCr%20%231%2B2&page=2"
 }
 
-test "absent values and empty lists add nothing" {
+test "an empty list adds nothing" {
     let q = Query.new()
-    q.set_some(.CreatedFrom, .None)
     q.set_ids(.TagsAll, [])
     assert q.text() == ""
-    q.set_some(.CreatedFrom, .Some("2026-01-31"))
+    q.set(.CreatedFrom, "2026-01-31")
     q.set_ids(.TagsAll, [3, 1, 2])
     q.set_flag(.IsInInbox, false)
     assert q.text() == "created__date__gte=2026-01-31&tags__id__all=3%2C1%2C2&is_in_inbox=false"

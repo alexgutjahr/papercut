@@ -1,13 +1,18 @@
 namespace papercut_server
 
-/// Long enough for Paperless to prepare a big file, short enough that an agent hears about a hang.
-priv const TIMEOUT: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 60_000, total_ms: 120_000, idle_ms: 30_000 }
+/// Long enough for a file of any allowed size, short enough that an agent hears about a hang: a
+/// connection that does nothing ends after 30 seconds, or 60 while Paperless prepares its reply.
+priv fn timeout(call: paperless.Call, max_reply_bytes: u64) -> http.ClientTimeout {
+    let headers_ms = transfer_ms(if call.body is .Form(form) { form.bytes.len() } else { 0 })
+    http.ClientTimeout { connect_ms: 10_000, headers_ms, total_ms: headers_ms + transfer_ms(max_reply_bytes), idle_ms: 30_000 }
+}
 
 /// Paperless over HTTP. Redirects are not followed, so the token never leaves for another host.
 layer Api.Http(base_url: str, token: str, max_reply_bytes: u64): paperless.Api needs { http.Client } {
     fn send(move call: paperless.Call) -> paperless.Reply fails { paperless.Error } {
         let response = try {
-            let request = to_http(move call, base_url, token)?.with_timeout(TIMEOUT).with_max_response_bytes(max_reply_bytes)
+            let limits = timeout(call, max_reply_bytes)
+            let request = to_http(move call, base_url, token)?.with_timeout(limits).with_max_response_bytes(max_reply_bytes)
             http.Client.execute(request)?
         } catch {
             http.ClientError.Response { kind: .BodyTooLarge { max, .. }, .. } => fail paperless.Error.TooLarge(max),

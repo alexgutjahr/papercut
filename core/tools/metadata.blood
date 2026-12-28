@@ -68,7 +68,7 @@ priv fn list_metadata(args: ListMetadataArgs) -> MetadataList
 {
     check_page(args.page, args.limit, MAX_METADATA_LIMIT)?
     let query = paperless.Query.new()
-    query.set_some(.NameContains, args.name_contains)
+    if args.name_contains is .Some(part) { query.set(.NameContains, filled("name_contains", part)?) }
     query.set_number(.Page, args.page)
     query.set_number(.PageSize, args.limit)
     let page = paperless.fetch<paperless.Page<MetadataRow>>(paperless.Call.get(args.kind.path(), query))?
@@ -168,8 +168,7 @@ pub struct CreatedMetadata {
 priv fn create_metadata(args: CreateMetadataArgs) -> CreatedMetadata
     needs { paperless.Api } fails { paperless.Error, Invalid }
 {
-    let name = args.name.trim()
-    if name.is_empty() { fail Invalid { message: "name must not be empty" } }
+    let name = filled("name", args.name)?
     let is_path = args.kind is .StoragePath
     if args.path is .Some(_) && !is_path { fail Invalid { message: "path is only for storage paths" } }
     if args.path is .None && is_path { fail Invalid { message: "a storage path needs a path template" } }

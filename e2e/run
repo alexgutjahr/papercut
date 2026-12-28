@@ -15,14 +15,31 @@ finish() {
 }
 trap finish EXIT
 
+# Prints an API token for the admin, and one for a user with exactly the permissions the README lists.
+create_tokens() {
+    docker compose exec -T paperless python3 manage.py shell --verbosity 0 <<'PYTHON'
+from django.contrib.auth.models import Permission, User
+from rest_framework.authtoken.models import Token
+
+view = ["document", "note", "tag", "correspondent", "documenttype", "storagepath", "customfield", "paperlesstask"]
+add = ["document", "note", "tag", "correspondent", "documenttype", "storagepath"]
+names = [f"view_{kind}" for kind in view] + [f"add_{kind}" for kind in add] + ["change_document", "delete_document"]
+user = User.objects.create_user("papercut")
+user.user_permissions.set(Permission.objects.filter(codename__in=names))
+for owner in [User.objects.get(username="admin"), user]:
+    print(Token.objects.create(user=owner).key)
+PYTHON
+}
+
 echo 'Starting Paperless and building the images ...'
 docker compose --profile tests build --quiet &
 build=$!
 docker compose up --detach paperless
 wait "$build"
 docker compose up --detach --wait paperless
-PAPERLESS_TOKEN=$(docker compose exec -T paperless python3 manage.py drf_create_token admin | grep -oE '[0-9a-f]{40}')
-export PAPERLESS_TOKEN
+tokens=$(create_tokens)
+{ read -r PAPERLESS_ADMIN_TOKEN && read -r PAPERLESS_TOKEN; } <<<"$tokens"
+export PAPERLESS_ADMIN_TOKEN PAPERLESS_TOKEN
 docker compose up --detach --wait papercut papercut-anonymous
 
 failed=0

@@ -52,8 +52,9 @@ pub fn Error.message(e: Error) -> str {
 pub fn Error.from_reply(reply: Reply) -> Error {
     let detail = explain(reply.body) ?? "no reason was given"
     match reply.status {
-        // Django answers an untrusted host with an HTML page; the API itself always uses JSON.
-        400 => if reply.content_type.starts_with("text/html") { .HostRefused } else { .Rejected(detail) },
+        // Django answers an untrusted host with a web page. Paperless explains itself in JSON or in
+        // plain text, which it also labels as HTML, so only the body tells the two apart.
+        400 => if is_page(std.text.from_utf8_lossy(reply.body)) { .HostRefused } else { .Rejected(detail) },
         401 => .TokenRefused,
         403 => .Forbidden(detail),
         404 => .NotFound(detail),
@@ -72,12 +73,14 @@ priv fn explain(body: [u8]) -> Option<str> {
     match try std.json.Value.parse(text) {
         .Ok(value) => collect(value, "", mut out),
         .Err(_) => {
-            let plain = text.trim()
-            if !plain.starts_with("<") { out.push(plain) }
+            if !is_page(text) { out.push(text.trim()) }
         },
     }
     if out.is_empty() { .None } else { .Some(clip(out, MAX_DETAIL)) }
 }
+
+/// Whether `text` is a web page rather than an explanation.
+priv fn is_page(text: str) -> bool { text.trim().starts_with("<") }
 
 priv fn collect(value: std.json.Value, path: str, mut out: str) {
     match value {

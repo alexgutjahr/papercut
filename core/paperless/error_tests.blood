@@ -15,9 +15,13 @@ test "each status becomes the error an operator or agent can act on" {
     assert failure(502, "text/html", "<html>Bad gateway</html>") == Error.Failing(502)
 }
 
-test "Django's HTML page for an untrusted host is told apart from a rejected request" {
-    assert failure(400, "text/html; charset=utf-8", "<h1>Bad Request (400)</h1>") == .HostRefused
+test "Django's web page for an untrusted host is told apart from a rejected request" {
+    let html = "text/html; charset=utf-8"
+    assert failure(400, html, "\n<!doctype html>\n<html lang=\"en\"><title>Bad Request (400)</title></html>\n") == .HostRefused
     assert failure(400, "application/json", r#"{"title":["Too long."]}"#) == Error.Rejected("title: Too long.")
+    // What Paperless says when it cannot reach its task queue. It is plain text, whatever its type claims.
+    let excuse = "Error performing bulk edit, check logs for more detail."
+    assert failure(400, html, excuse) == Error.Rejected(excuse)
 }
 
 test "every error shape Paperless uses is readable" {

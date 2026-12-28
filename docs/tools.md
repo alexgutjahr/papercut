@@ -289,25 +289,25 @@ How Paperless itself would file a document: suggested correspondent, document ty
 
 ## update_document
 
-Change the metadata of one document. Only what you name changes: tags and custom fields are added to or removed from what is there, and null clears a single value. Returns the document as it is afterwards.
+Change the metadata of one document. What you do not name stays: tags and custom fields are added to or removed from what is there, and null clears a single value. Tags can sit under other tags, and Paperless keeps them together: adding a tag also adds the tags above it, and removing one also removes the tags below it. Returns the document as it is afterwards.
 
 **Access:** write · changes existing data · safe to repeat
 
 ### Arguments of update_document
 
-| Name                    | Type                      | Required | Default | Description                                                     |
-| ----------------------- | ------------------------- | -------- | ------- | --------------------------------------------------------------- |
-| `id`                    | integer                   | yes      |         | The document's ID.                                              |
-| `title`                 | string                    | no       |         |                                                                 |
-| `created`               | string                    | no       |         | The date on the document itself, YYYY-MM-DD.                    |
-| `correspondent`         | string or integer         | no       |         | null removes the correspondent.                                 |
-| `document_type`         | string or integer         | no       |         | null removes the document type.                                 |
-| `storage_path`          | string or integer         | no       |         | null removes the storage path.                                  |
-| `archive_serial_number` | integer                   | no       |         | null removes the number.                                        |
-| `add_tags`              | list of string or integer | no       |         | Tags to add; tags already on the document stay.                 |
-| `remove_tags`           | list of string or integer | no       |         |                                                                 |
-| `set_custom_fields`     | list of object            | no       |         | Custom fields to add or overwrite; all others keep their value. |
-| `remove_custom_fields`  | list of string or integer | no       |         |                                                                 |
+| Name                    | Type                      | Required | Default | Description                                                                         |
+| ----------------------- | ------------------------- | -------- | ------- | ----------------------------------------------------------------------------------- |
+| `id`                    | integer                   | yes      |         | The document's ID.                                                                  |
+| `title`                 | string                    | no       |         |                                                                                     |
+| `created`               | string                    | no       |         | The date on the document itself, YYYY-MM-DD.                                        |
+| `correspondent`         | string or integer         | no       |         | null removes the correspondent.                                                     |
+| `document_type`         | string or integer         | no       |         | null removes the document type.                                                     |
+| `storage_path`          | string or integer         | no       |         | null removes the storage path.                                                      |
+| `archive_serial_number` | integer                   | no       |         | null removes the number.                                                            |
+| `add_tags`              | list of string or integer | no       |         | Tags to add; tags already on the document stay. The tags above these are added too. |
+| `remove_tags`           | list of string or integer | no       |         | Tags to remove. The tags below these are removed too.                               |
+| `set_custom_fields`     | list of object            | no       |         | Custom fields to add or overwrite; all others keep their value.                     |
+| `remove_custom_fields`  | list of string or integer | no       |         |                                                                                     |
 
 Each entry of `set_custom_fields`:
 
@@ -367,20 +367,20 @@ Each entry of `notes`:
 
 ## update_documents
 
-Make the same metadata change on up to 100 documents, listed by ID. Names are checked before anything changes; after that, each change succeeds or fails on its own. Paperless works in the background, so changes that take longer than 30 seconds are returned as pending tasks.
+Make the same metadata change on up to 100 documents, listed by ID. Names are checked before anything changes; after that, each change succeeds or fails on its own. Paperless works in the background, so changes that take longer than 30 seconds are returned as pending tasks. As in update_document, adding a tag also adds the tags above it, and removing one also removes the tags below it.
 
 **Access:** write · changes existing data · safe to repeat
 
 ### Arguments of update_documents
 
-| Name            | Type                      | Required | Default | Description                                                |
-| --------------- | ------------------------- | -------- | ------- | ---------------------------------------------------------- |
-| `ids`           | list of integer           | yes      |         | The IDs of the documents to change, from 1 to 100 of them. |
-| `add_tags`      | list of string or integer | no       |         |                                                            |
-| `remove_tags`   | list of string or integer | no       |         |                                                            |
-| `correspondent` | string or integer         | no       |         | null removes the correspondent.                            |
-| `document_type` | string or integer         | no       |         | null removes the document type.                            |
-| `storage_path`  | string or integer         | no       |         | null removes the storage path.                             |
+| Name            | Type                      | Required | Default | Description                                                                       |
+| --------------- | ------------------------- | -------- | ------- | --------------------------------------------------------------------------------- |
+| `ids`           | list of integer           | yes      |         | The IDs of the documents to change, from 1 to 100 of them.                        |
+| `add_tags`      | list of string or integer | no       |         | Tags to add; tags already on a document stay. The tags above these are added too. |
+| `remove_tags`   | list of string or integer | no       |         | Tags to remove. The tags below these are removed too.                             |
+| `correspondent` | string or integer         | no       |         | null removes the correspondent.                                                   |
+| `document_type` | string or integer         | no       |         | null removes the document type.                                                   |
+| `storage_path`  | string or integer         | no       |         | null removes the storage path.                                                    |
 
 ```json
 { "ids": [42, 43], "document_type": "Invoice", "remove_tags": ["inbox"] }
@@ -443,7 +443,7 @@ Each entry of `notes`:
 
 ## upload_document
 
-Add a file to Paperless and wait while it is processed. Returns the new document's ID, or a task to check with get_task if processing takes longer than wait_seconds.
+Add a file to Paperless and wait while it is processed. Returns the new document's ID, or a task to check with get_task if processing takes longer than wait_seconds. Paperless can be set up to split files; a split file is done without an ID, and its parts appear as new documents.
 
 **Access:** write · adds, never overwrites · repeating it adds another
 
@@ -469,12 +469,12 @@ Add a file to Paperless and wait while it is processed. Returns the new document
 
 ### Result of upload_document
 
-| Name          | Type                               | Always there | Description                               |
-| ------------- | ---------------------------------- | ------------ | ----------------------------------------- |
-| `task_id`     | string                             | yes          |                                           |
-| `progress`    | one of `pending`, `done`, `failed` | yes          |                                           |
-| `document_id` | integer                            | no           | The new document, once an upload is done. |
-| `failure`     | string                             | no           | Why the task failed.                      |
+| Name          | Type                               | Always there | Description                                                                                                         |
+| ------------- | ---------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `task_id`     | string                             | yes          |                                                                                                                     |
+| `progress`    | one of `pending`, `done`, `failed` | yes          |                                                                                                                     |
+| `document_id` | integer                            | no           | The new document, once an upload is done.                                                                           |
+| `reason`      | string                             | no           | Why the task failed, or why an upload is done without a new document, for example because Paperless split the file. |
 
 ## create_metadata
 
@@ -521,12 +521,12 @@ Check on work Paperless was still doing when upload_document or update_documents
 
 ### Result of get_task
 
-| Name          | Type                               | Always there | Description                               |
-| ------------- | ---------------------------------- | ------------ | ----------------------------------------- |
-| `task_id`     | string                             | yes          |                                           |
-| `progress`    | one of `pending`, `done`, `failed` | yes          |                                           |
-| `document_id` | integer                            | no           | The new document, once an upload is done. |
-| `failure`     | string                             | no           | Why the task failed.                      |
+| Name          | Type                               | Always there | Description                                                                                                         |
+| ------------- | ---------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `task_id`     | string                             | yes          |                                                                                                                     |
+| `progress`    | one of `pending`, `done`, `failed` | yes          |                                                                                                                     |
+| `document_id` | integer                            | no           | The new document, once an upload is done.                                                                           |
+| `reason`      | string                             | no           | Why the task failed, or why an upload is done without a new document, for example because Paperless split the file. |
 
 ## list_trash
 

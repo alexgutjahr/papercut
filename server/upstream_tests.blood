@@ -64,6 +64,17 @@ test "a reply above the size limit is cut off" {
     assert over == Result.Err(paperless.Error.TooLarge(1_000))
 }
 
+test "a big file gets more time, and silence does not" {
+    let form = paperless.Form { boundary: "b0", bytes: Vec.filled(1_250_000, 0u8) }
+    let small = timeout(paperless.Call { path: "/api/tags/" }, 0)
+    let upload = timeout(paperless.Call { path: "/api/documents/post_document/", body: .Form(form) }, 0)
+    let download = timeout(paperless.Call { path: "/api/documents/1/download/" }, 1_250_000)
+    assert small.headers_ms == 60_000 && small.total_ms == 120_000
+    assert upload.headers_ms == 70_000 && upload.total_ms == 130_000
+    assert download.headers_ms == 60_000 && download.total_ms == 130_000
+    assert upload.idle_ms == small.idle_ms && download.idle_ms == small.idle_ms
+}
+
 test "connection problems are explained without the URL or the token" {
     let call = paperless.Call { path: "/api/documents/", query: "text=private-words" }
     let cases: [(http.RequestError, str)] = [
