@@ -116,7 +116,7 @@ Paperless empties its trash on its own, by default after 30 days. papercut canno
 
 ## A separate Paperless user
 
-With a user of its own, papercut does not see your documents until you share them with it. The exception are documents without an owner, such as those from the consumption folder: Paperless shows them to every user.
+With a user of its own, papercut does not see your documents until you share them with it. This does not protect documents without an owner, such as those from the consumption folder, because Paperless shows them to every user.
 
 1. In Paperless, open **Settings > Users & Groups** and add a user. The permissions it needs depend on the access level:
 

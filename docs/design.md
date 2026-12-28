@@ -49,7 +49,7 @@ agent ──MCP──▶ server ──▶ gateway ──▶ tools ──▶ pape
 
 **Uploads wait.** `upload_document` waits up to 30 seconds by default for Paperless to finish, because the agent usually needs the new document's ID next. After that, or if it cannot see the task, it returns the task to check later. Not being able to watch is no error: Paperless has the file, and an agent that sees an error would send it again.
 
-**Slow is fine, silent is not.** The time a transfer may take grows with the size of the file, down to a speed of 1 Mbit/s. A connection that stops in the middle of a message is closed after 30 seconds.
+**Slow is fine, silent is not.** A transfer may take as long as the largest allowed file needs at 1 Mbit/s, and a minute more. A connection that stops in the middle of a message is closed after 30 seconds.
 
 **Errors say who can fix them.** Some problems the agent can solve, such as an unknown name. Others need the operator, such as a wrong token, and some just need time. Each message says which one it is.
 
