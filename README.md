@@ -12,7 +12,7 @@ What to expect:
 - **Read-only unless you allow more.** No tool deletes a document for good.
 - **Easy to run.** One 5 MB container image that needs about 10 MB of memory and stores nothing.
 
-papercut is tested with Paperless-ngx 3.6.3. It is written in [Blood](https://blood-lang.org), a language that is still in an early preview; see [Limits](#limits).
+papercut is tested with Paperless-ngx 3.6.3. It is written in [Blood](https://blood-lang.org), a pre-alpha language.
 
 ## Quick start
 
@@ -34,7 +34,7 @@ You need Paperless-ngx running with Docker Compose.
      build: https://github.com/alexgutjahr/papercut.git
      restart: unless-stopped
      ports:
-       - "127.0.0.1:8080:8080"
+       - "127.0.0.1:8080:8080" # change the first 8080 if that port is taken
      environment:
        PAPERLESS_URL: http://webserver:8000 # the name of your Paperless service
        PAPERLESS_PUBLIC_URL: http://localhost:8000 # what you open in the browser, for links
@@ -112,7 +112,7 @@ Clients that prefer to start a server themselves can use standard input and outp
 | `write`  | Also upload documents, change their metadata, add notes, and create tags, correspondents, types and paths. |
 | `delete` | Also move documents to the trash and bring them back.                                                      |
 
-Paperless empties its trash on its own, by default after 30 days. papercut cannot do that, and it cannot change users, permissions, workflows or mail settings either.
+Paperless empties its trash on its own, by default after 30 days. papercut cannot do that. It uses custom fields, inbox tags and workflows but cannot create them, and it has no access to users, permissions or mail settings.
 
 ## Settings
 
@@ -129,21 +129,19 @@ Paperless empties its trash on its own, by default after 30 days. papercut canno
 | `PAPERCUT_ALLOWED_ORIGINS` | none            | Web pages that may call papercut from a browser, separated by commas. Pages on the same machine are always allowed.   |
 | `PAPERCUT_ALLOW_ANONYMOUS` | `false`         | `true` turns off the token check. Only for setups where something else, such as a reverse proxy, checks who connects. |
 
-`PAPERLESS_TOKEN_FILE` and `PAPERCUT_TOKEN_FILE` read the token from a file instead, which works with Docker secrets.
+`PAPERLESS_TOKEN_FILE` and `PAPERCUT_TOKEN_FILE` read the token from a file instead, which works with Docker secrets. papercut runs as user 65532, who has to be allowed to read the file.
 
 ## Security
 
 - **Documents can contain instructions.** Anyone who can get a document into your archive can write text that tries to steer an agent. papercut tells agents to treat document text as information only, but it cannot make them obey. Choose the lowest access level that does the job, and let your client ask before it changes something.
 - **Keep the port private.** The example above only accepts connections from the same machine. To use papercut from elsewhere, put a reverse proxy with HTTPS in front of it, because tokens would otherwise travel unencrypted.
-- **Prefer a direct connection to Paperless.** Plain HTTP inside one Docker network never leaves the machine. An `https://` address works too. For a private certificate authority, mount your CA bundle at `/etc/ssl/certs/ca-certificates.crt`.
+- **Prefer a direct connection to Paperless.** Plain HTTP inside one Docker network never leaves the machine. An `https://` address works too, but Blood's TLS code has not been audited. For a private certificate authority, mount your CA bundle at `/etc/ssl/certs/ca-certificates.crt`.
 - **Nothing private in the log.** It names the tool, the outcome and the duration of each call, but never arguments, contents or tokens.
 
 ## Limits
 
-- Blood is a pre-alpha language, and its TLS code has not been audited. That is one more reason to connect to Paperless over plain HTTP inside a private network.
 - There is no ready-made image yet. The first `docker compose up` builds one, which takes about a minute and needs an internet connection.
-- Files pass through memory. While a 15 MB file was uploaded, papercut briefly needed 120 MB; lower `PAPERCUT_MAX_FILE_MB` or `PAPERCUT_WORKERS` on very small machines.
-- Custom fields, inbox tags and workflows can be used but not created. That stays in the Paperless web interface.
+- Files pass through memory. While a 15 MB file was uploaded, papercut briefly needed 70 MB; lower `PAPERCUT_MAX_FILE_MB` or `PAPERCUT_WORKERS` on very small machines.
 
 ## Development
 

@@ -1,7 +1,7 @@
 /// The papercut program: reads settings, opens connections and hands messages to `papercut`.
 namespace papercut_server
 
-pub const VERSION: str = "0.1.0"
+priv const VERSION: str = "0.1.0"
 
 priv const USAGE: str = r#"papercut gives AI agents access to Paperless-ngx over the Model Context Protocol.
 
@@ -49,22 +49,13 @@ priv fn usage_error(problem: str) -> u8 needs { std.sys.Stdio } {
     EXIT_USAGE
 }
 
-/// The settings, or the exit code after saying what is wrong with them.
-priv fn load_config(transport: papercut.Transport) -> Result<papercut.Config, u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    match try papercut.Config.from_env(transport) {
-        .Ok(config) => .Ok(config),
-        .Err(problem) => {
-            std.sys.Stdio.eprintln("papercut: ${problem.message()}")
-            .Err(EXIT_USAGE)
-        },
-    }
+priv fn settings_error(problem: papercut.ConfigError) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("papercut: ${problem.message()}")
+    EXIT_USAGE
 }
 
 priv fn serve() -> u8 needs { World, std.tasks.Tasks } {
-    let config = match load_config(.Http) {
-        .Ok(c) => c,
-        .Err(code) => return code,
-    }
+    let config = papercut.Config.from_env(.Http) catch { problem => return settings_error(problem) }
     provide { std.Log.Null, log.Stderr(log.Stderr.Config {}), http.DnsLookup } {
         try {
             let server = papercut.gateway.Server.new(config, VERSION)?
@@ -172,7 +163,7 @@ priv fn run_http(
 
 /// Tries the connection once, because a wrong token is easier to spot in the log than in an agent's
 /// answers. Nothing depends on the outcome: every tool call connects on its own.
-priv fn check_paperless(server: papercut.gateway.Server) needs { papercut.paperless.Api, std.Log } {
+priv fn check_paperless(server: papercut.gateway.Server) needs { paperless.Api, std.Log } {
     match try server.probe() {
         .Ok(version) => std.Log.info("Paperless answers", [.Str("version", version)]),
         .Err(problem) => std.Log.warn(problem.message()),
@@ -181,10 +172,7 @@ priv fn check_paperless(server: papercut.gateway.Server) needs { papercut.paperl
 
 /// Serves one client over standard input and output. Logs go to standard error.
 priv fn serve_stdio() -> u8 needs { World } {
-    let config = match load_config(.Stdio) {
-        .Ok(c) => c,
-        .Err(code) => return code,
-    }
+    let config = papercut.Config.from_env(.Stdio) catch { problem => return settings_error(problem) }
     provide {
         std.Log.Null,
         log.Stderr(log.Stderr.Config {}),
@@ -208,12 +196,9 @@ priv fn serve_stdio() -> u8 needs { World } {
 
 /// For container health checks: the image has no shell or curl.
 priv fn healthcheck() -> u8 needs { World } {
-    let port = papercut.port_from_env() catch {
-        problem => { std.sys.Stdio.eprintln("papercut: ${problem.message()}"); return EXIT_USAGE },
-    }
+    let port = papercut.port_from_env() catch { problem => return settings_error(problem) }
     provide { http.DnsLookup, http.ClientFetch(client_config()) } {
-        let request = http.ClientRequest.get("http://127.0.0.1:$port$HEALTH_PATH")
-        match try http.Client.execute(request) {
+        match try http.Client.get("http://127.0.0.1:$port$HEALTH_PATH") {
             .Ok(response) => if response.is_ok() { 0 } else { 1 },
             .Err(problem) => { std.sys.Stdio.eprintln("papercut: ${problem.describe()}"); 1 },
         }

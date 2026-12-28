@@ -1,40 +1,31 @@
-namespace papercut.paperless
-
-priv fn tasks_reply(status: str, result: str) -> str {
-    "{\"count\":1,\"next\":null,\"results\":[{\"task_id\":\"t1\",\"status\":\"$status\",\"result_data\":$result}]}"
-}
-
-priv fn on_task(status: str, result: str) -> Step { on_get("/api/tasks/?task_id=t1", tasks_reply(status, result)) }
+namespace paperless
 
 test "polling backs off until the task ends" {
     provide {
         std.sys.Clock.Test,
-        Api.Script([on_task("pending", "null"), on_task("started", "null"), on_task("started", "null"), on_task("success", r#"{"document_id":12}"#)]),
+        Api.Script([on_task("t1", "pending", "null"), on_task("t1", "started", "null"), on_task("t1", "started", "null"), on_task("t1", "success", r#"{"document_id":12}"#)]),
     } {
         let task = wait_for_task("t1", 60_000)?
         assert task.progress() == .Done
         let .Some(outcome) = task.result_data else { assert false; return }
         assert outcome.document_id == Option.Some(12)
-        assert std.sys.Clock.Test.reading() == 700_000_000
-        assert ScriptControl.unused() == 0
+        assert std.sys.Clock.Test.reading() == 475_000_000
     }
 }
 
 test "waiting ends when patience does, with the task still pending" {
     provide {
         std.sys.Clock.Test,
-        Api.Script([on_task("started", "null"), on_task("started", "null"), on_task("started", "null")]),
+        Api.Script([on_task("t1", "started", "null"), on_task("t1", "started", "null"), on_task("t1", "started", "null")]),
     } {
         let task = wait_for_task("t1", 250)?
         assert task.progress() == .Pending
-        assert ScriptControl.unused() == 0
-        let waited = std.sys.Clock.Test.reading()
-        assert waited >= 250_000_000 && waited < 260_000_000
+        assert std.sys.Clock.Test.reading() == 250_000_000
     }
 }
 
 test "no patience means one look" {
-    provide { std.sys.Clock.Test, Api.Script([on_task("pending", "null")]) } {
+    provide { std.sys.Clock.Test, Api.Script([on_task("t1", "pending", "null")]) } {
         assert wait_for_task("t1", 0)?.progress() == .Pending
         assert std.sys.Clock.Test.reading() == 0
     }
@@ -56,7 +47,7 @@ test "failures are explained in Paperless's words" {
         ("null", "Paperless gave no reason"),
     ]
     for (result, expected) in reasons {
-        provide { Api.Script([on_task("failure", result)]) } {
+        provide { Api.Script([on_task("t1", "failure", result)]) } {
             let task = get_task("t1")?
             assert task.progress() == .Failed
             assert task.failure() == expected

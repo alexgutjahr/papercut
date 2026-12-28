@@ -5,8 +5,7 @@
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS debian
 
-# Downloads are pinned by checksum. To update Blood, change the version and both checksums here and
-# `toolchain` in workspace.blood.
+# Downloads are pinned by checksum. CONTRIBUTING.md says how to update them.
 FROM scratch AS blood-amd64
 ADD --checksum=sha256:0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz /blood.tar.gz
 FROM scratch AS blood-arm64
@@ -25,12 +24,16 @@ ENV PATH=/opt/blood:$PATH
 
 FROM toolchain AS build
 WORKDIR /src
-COPY workspace.blood package.lock blood-lint.json ./
+# The dependencies get their own layer, so that only a change to them downloads them again.
+COPY workspace.blood package.lock ./
+COPY core/package.blood core/
+COPY server/package.blood server/
+RUN blood pkg fetch
 COPY core core
 COPY server server
 # By default Blood targets recent CPUs. Paperless often runs on small home servers that are not.
 ENV BLOOD_CPU=generic
-RUN blood pkg fetch && blood --frozen build papercut_server.main --release --target "$(uname -m)-unknown-linux-musl" -o /papercut
+RUN blood --frozen build papercut_server.main --release --target "$(uname -m)-unknown-linux-musl" -o /papercut
 
 FROM koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 AS shellcheck
 FROM mvdan/shfmt:v3.15.0@sha256:4c931dbe323812524e4ca7bd8d845eca0733067ad89123d518d2a4aa5c886a25 AS shfmt
@@ -64,7 +67,7 @@ COPY --from=downloads /dprint.zip /typos.tar.gz /tmp/
 RUN unzip -q /tmp/dprint.zip -d /usr/local/bin && tar -xzf /tmp/typos.tar.gz -C /usr/local/bin ./typos
 # Anyone may write here, because `./dev` runs as the user who called it.
 RUN mkdir -m 1777 /cache
-ENV HOME=/cache XDG_CACHE_HOME=/cache DPRINT_CACHE_DIR=/cache/dprint IN_TOOLBOX=1
+ENV HOME=/cache IN_TOOLBOX=1
 # The repository belongs to the caller, whose user does not exist in here.
 RUN git config --system --add safe.directory /repo
 WORKDIR /repo
@@ -74,5 +77,5 @@ COPY --from=toolchain /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /papercut /papercut
 USER 65532:65532
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD ["/papercut", "healthcheck"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --start-interval=1s CMD ["/papercut", "healthcheck"]
 ENTRYPOINT ["/papercut"]

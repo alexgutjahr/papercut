@@ -1,8 +1,6 @@
 {
   "lineWidth": 120,
-  "json": { "indentWidth": 2 },
-  "markdown": { "textWrap": "maintain" },
-  "excludes": ["package.lock", "e2e/conformance/package-lock.json"],
+  "excludes": ["e2e/conformance/package-lock.json"],
   "plugins": [
     "https://plugins.dprint.dev/dockerfile-0.11.0.wasm@be37e190b85807e5982ab4095e5cbfbdc476ef4a5779b726c1f979130dc15f3b",
     "https://plugins.dprint.dev/g-plane/pretty_yaml-v0.6.0.wasm@40a2fdda7040317eb1b23520f3a00769a5571eedb049c4ca9175c1b9eeba01ae",

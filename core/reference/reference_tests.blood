@@ -2,7 +2,7 @@ namespace papercut.reference
 
 test "the reference covers every tool, argument and result" {
     let text = render()
-    for t in papercut.tools.ALL {
+    for t in papercut.tools.Tool.values() {
         assert text.contains("\n## ${t.name()}\n")
         assert text.contains(t.spec().example)
         assert text.contains("| [`${t.name()}`](#${t.name()}) | ${t.spec().access.name()} |")

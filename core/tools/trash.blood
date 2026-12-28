@@ -1,6 +1,6 @@
 namespace papercut.tools
 
-pub const MAX_TRASH_LIMIT: u64 = 100
+priv const MAX_TRASH_LIMIT: u64 = 100
 
 @derive(Copy, std.Json, std.JsonSchema)
 @std.Json(deny_unknown_fields)
@@ -28,12 +28,12 @@ pub struct TrashedDocument {
     pub deleted_at: Option<str>
 }
 
-pub fn list_trash(args: ListTrashArgs) -> TrashList needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid } {
+priv fn list_trash(args: ListTrashArgs) -> TrashList needs { paperless.Api } fails { paperless.Error, Invalid } {
     check_page(args.page, args.limit, MAX_TRASH_LIMIT)?
-    let query = papercut.paperless.Query.new()
+    let query = paperless.Query.new()
     query.set_number(.Page, args.page)
     query.set_number(.PageSize, args.limit)
-    let page = papercut.paperless.fetch<papercut.paperless.Page<TrashedDocument>>(papercut.paperless.Call.get("/api/trash/", query))?
+    let page = paperless.fetch<paperless.Page<TrashedDocument>>(paperless.Call.get("/api/trash/", query))?
     TrashList { total: page.count, page: args.page, next_page: next_page(args.page, page.next), documents: page.results }
 }
 
@@ -58,12 +58,12 @@ pub struct TrashFailure {
 }
 
 /// Moves documents to the trash one by one, so each has a definite outcome.
-pub fn trash_documents(args: TrashDocumentsArgs) -> TrashResult needs { papercut.paperless.Api } fails { Invalid } {
+priv fn trash_documents(args: TrashDocumentsArgs) -> TrashResult needs { paperless.Api } fails { Invalid } {
     check_ids(args.ids)?
     let result = TrashResult { trashed: [], failed: [] }
     for id in args.ids {
-        let call = papercut.paperless.Call { method: .Delete, path: papercut.paperless.document_path(id) }
-        match try papercut.paperless.request(call) {
+        let call = paperless.Call { method: .Delete, path: paperless.document_path(id) }
+        match try paperless.request(move call) {
             .Ok(_) => result.trashed.push(id),
             .Err(e) => result.failed.push(TrashFailure { id, reason: e.message() }),
         }
@@ -83,15 +83,18 @@ pub struct RestoreResult {
     pub restored: Vec<u64>
 }
 
+@derive(std.Json)
+priv struct TrashAction {
+    priv documents: Vec<u64>
+    priv action: str
+}
+
 /// Restores by explicit ID. The same endpoint can also empty the trash for good; nothing in
 /// papercut sends that action.
-pub fn restore_documents(args: RestoreDocumentsArgs) -> RestoreResult
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+priv fn restore_documents(args: RestoreDocumentsArgs) -> RestoreResult
+    needs { paperless.Api } fails { paperless.Error, Invalid }
 {
     check_ids(args.ids)?
-    let body = std.json.object()
-    body.push("action", .Str("restore"))
-    body.push("documents", id_list(args.ids))
-    papercut.paperless.request(papercut.paperless.Call.json<std.json.Value>(.Post, "/api/trash/", body.finish()))?
+    paperless.request(paperless.Call.json(.Post, "/api/trash/", TrashAction { documents: args.ids.clone(), action: "restore" }))?
     RestoreResult { restored: args.ids.clone() }
 }

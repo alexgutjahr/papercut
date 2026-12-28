@@ -14,7 +14,7 @@ Pull requests run both on GitHub, the end-to-end tests on x86-64 and on ARM.
 
 A change in behavior comes with a test.
 
-- **Unit tests** sit next to the code in `*_tests.blood`. They are deterministic: the `core` package has no permission to use the network, files, the clock or randomness, and the compiler enforces that. Paperless is played by a script (`papercut.paperless.Api.Script`) that expects exact requests in an exact order.
+- **Unit tests** sit next to the code in `*_tests.blood`. They are deterministic, because `core` [cannot reach the outside world](docs/design.md#overview). Paperless is played by a script (`paperless.Api.Script`) that expects exact requests in an exact order.
 - **End-to-end tests** in `e2e/tests` use every tool against a real Paperless-ngx. Paperless ignores filters it does not know, so a new search filter needs a search there whose result would be different without it.
 - The **MCP conformance suite** runs as part of `./dev e2e`. `e2e/conformance/expected-failures.yaml` lists the checks that do not apply to papercut.
 

@@ -218,8 +218,7 @@ The file itself: text files as text, pictures as images, everything else (usuall
 
 ### Result of download_document
 
-A text block with the file name, type and size, then the file: a text resource, an image, or a base64
-resource, depending on its type.
+A text block with the file name, type and size, then the file: a text resource, an image, or a base64 resource, depending on its type.
 
 ## list_metadata
 
@@ -368,7 +367,7 @@ Each entry of `notes`:
 
 ## update_documents
 
-Make the same metadata change on up to 100 documents, listed by ID. Names are checked before anything changes. Paperless works in the background; changes that take longer than 30 seconds are returned as pending tasks.
+Make the same metadata change on up to 100 documents, listed by ID. Names are checked before anything changes; after that, each change succeeds or fails on its own. Paperless works in the background, so changes that take longer than 30 seconds are returned as pending tasks.
 
 **Access:** write · changes existing data · safe to repeat
 
@@ -394,6 +393,7 @@ Make the same metadata change on up to 100 documents, listed by ID. Names are ch
 | `documents` | integer        | yes          | How many documents were asked to change.         |
 | `done`      | list of string | yes          | The changes Paperless has finished.              |
 | `pending`   | list of object | yes          | Changes still running; check them with get_task. |
+| `failed`    | list of object | yes          | Changes that failed, with the reason.            |
 
 Each entry of `pending`:
 
@@ -401,6 +401,13 @@ Each entry of `pending`:
 | --------- | ------ | ------------ | ----------- |
 | `change`  | string | yes          |             |
 | `task_id` | string | yes          |             |
+
+Each entry of `failed`:
+
+| Name     | Type   | Always there | Description |
+| -------- | ------ | ------------ | ----------- |
+| `change` | string | yes          |             |
+| `reason` | string | yes          |             |
 
 ## add_note
 

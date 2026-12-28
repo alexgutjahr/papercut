@@ -15,53 +15,28 @@ pub struct Invalid {
     pub message: str
 }
 
-/// The IDs a set of documents refers to.
-priv struct Mentions {
-    priv tags: Vec<u64> = []
-    priv correspondents: Vec<u64> = []
-    priv document_types: Vec<u64> = []
-    priv storage_paths: Vec<u64> = []
-}
-
-priv fn note_id(mut ids: Vec<u64>, id: u64) {
-    if !ids.contains(id) { ids.push(id) }
-}
-
-priv fn note_some(mut ids: Vec<u64>, id: Option<u64>) {
-    if id is .Some(value) { note_id(mut ids, value) }
-}
-
-/// Names for the IDs in a [[Mentions]].
-priv struct Names {
-    priv tags: Map<u64, str>
-    priv correspondents: Map<u64, str>
-    priv document_types: Map<u64, str>
-    priv storage_paths: Map<u64, str>
-}
-
-priv fn look_up(m: Mentions) -> Names needs { papercut.paperless.Api } fails { papercut.paperless.Error } {
-    Names {
-        tags: papercut.paperless.names_of(.Tag, m.tags)?,
-        correspondents: papercut.paperless.names_of(.Correspondent, m.correspondents)?,
-        document_types: papercut.paperless.names_of(.DocumentType, m.document_types)?,
-        storage_paths: papercut.paperless.names_of(.StoragePath, m.storage_paths)?,
-    }
-}
-
 /// The name of `id`. Paperless hides objects its user may not see but still reports their IDs.
 priv fn name_or_private(names: Map<u64, str>, id: u64) -> str {
     names.get_cloned(id) ?? "(private, ID $id)"
 }
 
 priv fn some_name(names: Map<u64, str>, id: Option<u64>) -> Option<str> {
-    match id {
-        .Some(value) => .Some(name_or_private(names, value)),
-        .None => .None,
-    }
+    .Some(name_or_private(names, id?))
 }
 
 priv fn all_names(names: Map<u64, str>, ids: [u64]) -> Vec<str> {
     [name_or_private(names, id) for id in ids]
+}
+
+/// The names of `ids`, asking Paperless for them.
+priv fn look_up(kind: paperless.Kind, ids: [u64]) -> Vec<str> needs { paperless.Api } fails { paperless.Error } {
+    all_names(paperless.names_of(kind, ids)?, ids)
+}
+
+/// [[look_up]] for a single ID.
+priv fn look_up_one(kind: paperless.Kind, id: Option<u64>) -> Option<str> needs { paperless.Api } fails { paperless.Error } {
+    let .Some(one) = id else { return .None }
+    .Some(name_or_private(paperless.names_of(kind, [one])?, one))
 }
 
 /// One document in a list.
@@ -91,26 +66,24 @@ pub struct ListedDocument {
     pub snippet: Option<str>
 }
 
-priv fn listed(documents: Vec<papercut.paperless.Summary>) -> Vec<ListedDocument>
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+priv fn listed(documents: Vec<paperless.Summary>) -> Vec<ListedDocument>
+    needs { paperless.Api } fails { paperless.Error }
 {
-    let mentions = Mentions {}
-    for d in documents {
-        for tag in d.tags { note_id(mut mentions.tags, tag) }
-        note_some(mut mentions.correspondents, d.correspondent)
-        note_some(mut mentions.document_types, d.document_type)
-        note_some(mut mentions.storage_paths, d.storage_path)
-    }
-    let names = look_up(mentions)?
+    let tag_ids: Vec<u64> = []
+    for d in documents { for id in d.tags { tag_ids.push(id) } }
+    let tags = paperless.names_of(.Tag, tag_ids)?
+    let correspondents = paperless.names_of(.Correspondent, [id for d in documents if d.correspondent is .Some(id)])?
+    let document_types = paperless.names_of(.DocumentType, [id for d in documents if d.document_type is .Some(id)])?
+    let storage_paths = paperless.names_of(.StoragePath, [id for d in documents if d.storage_path is .Some(id)])?
     [ListedDocument {
         id: d.id,
         title: d.title.clone(),
         created: d.created.clone(),
         added: d.added.clone(),
-        correspondent: some_name(names.correspondents, d.correspondent),
-        document_type: some_name(names.document_types, d.document_type),
-        storage_path: some_name(names.storage_paths, d.storage_path),
-        tags: all_names(names.tags, d.tags),
+        correspondent: some_name(correspondents, d.correspondent),
+        document_type: some_name(document_types, d.document_type),
+        storage_path: some_name(storage_paths, d.storage_path),
+        tags: all_names(tags, d.tags),
         archive_serial_number: d.archive_serial_number,
         page_count: d.page_count,
         snippet: snippet(d),
@@ -118,9 +91,8 @@ priv fn listed(documents: Vec<papercut.paperless.Summary>) -> Vec<ListedDocument
 }
 
 /// The matching passage as plain text. Paperless sends HTML with the matches in bold.
-priv fn snippet(d: papercut.paperless.Summary) -> Option<str> {
-    let .Some(hit) = d.hit else { return .None }
-    let .Some(html) = hit.highlights else { return .None }
+priv fn snippet(d: paperless.Summary) -> Option<str> {
+    let html = d.hit?.highlights?
     let text = html.replace("<b>", "").replace("</b>", "")
         .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#x27;", "'").replace("&amp;", "&")
         .trim()
@@ -181,24 +153,20 @@ pub struct NoteReading {
     pub author: Option<str>
 }
 
-priv fn details(d: papercut.paperless.Document, context: Context) -> DocumentDetails
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+priv fn details(d: paperless.Document, context: Context) -> DocumentDetails
+    needs { paperless.Api } fails { paperless.Error }
 {
-    let mentions = Mentions { tags: d.tags.clone() }
-    note_some(mut mentions.correspondents, d.correspondent)
-    note_some(mut mentions.document_types, d.document_type)
-    note_some(mut mentions.storage_paths, d.storage_path)
-    let names = look_up(mentions)?
+    let tags = look_up(.Tag, d.tags)?
     DocumentDetails {
         id: d.id,
         title: d.title.clone(),
         created: d.created.clone(),
         added: d.added.clone(),
         modified: d.modified.clone(),
-        correspondent: some_name(names.correspondents, d.correspondent),
-        document_type: some_name(names.document_types, d.document_type),
-        storage_path: some_name(names.storage_paths, d.storage_path),
-        tags: all_names(names.tags, d.tags),
+        correspondent: look_up_one(.Correspondent, d.correspondent)?,
+        document_type: look_up_one(.DocumentType, d.document_type)?,
+        storage_path: look_up_one(.StoragePath, d.storage_path)?,
+        tags,
         archive_serial_number: d.archive_serial_number,
         original_file_name: d.original_file_name.clone(),
         mime_type: d.mime_type.clone(),
@@ -211,37 +179,33 @@ priv fn details(d: papercut.paperless.Document, context: Context) -> DocumentDet
     }
 }
 
-priv fn note_readings(notes: Vec<papercut.paperless.Note>) -> Vec<NoteReading> {
-    let out: Vec<NoteReading> = []
-    for n in notes {
-        let author: Option<str> = match n.user {
-            .Some(user) => .Some(user.username.clone()),
-            .None => .None,
-        }
-        out.push(NoteReading { id: n.id, text: n.note.clone(), created: n.created.clone(), author })
-    }
-    out
+priv fn note_readings(notes: Vec<paperless.Note>) -> Vec<NoteReading> {
+    [NoteReading {
+        id: n.id,
+        text: n.note.clone(),
+        created: n.created.clone(),
+        author: n.user.clone().map({ move user => user.username }),
+    } for n in notes]
 }
 
 /// Field values under their names, with the label in place of a `select` choice's ID.
-priv fn field_readings(values: Vec<papercut.paperless.FieldValue>) -> Vec<FieldReading>
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+priv fn field_readings(values: Vec<paperless.FieldValue>) -> Vec<FieldReading>
+    needs { paperless.Api } fails { paperless.Error }
 {
-    let out: Vec<FieldReading> = []
-    if values.is_empty() { return out }
-    let fields = papercut.paperless.custom_fields()?
-    for v in values {
-        let reading = FieldReading { name: "(private, ID ${v.field})", data_type: "unknown", value: v.value.clone() }
-        for f in fields {
-            if f.id == v.field { reading = FieldReading { name: f.name.clone(), data_type: f.data_type.clone(), value: shown_value(f, v.value) } }
-        }
-        out.push(reading)
-    }
-    out
+    if values.is_empty() { return [] }
+    let fields = paperless.custom_fields()?
+    [field_reading(fields, v) for v in values]
 }
 
-priv fn shown_value(field: papercut.paperless.CustomField, value: std.json.Value) -> std.json.Value {
-    for choice in field.choices() {
+priv fn field_reading(fields: Vec<paperless.CustomField>, v: paperless.FieldValue) -> FieldReading {
+    match fields.find({ f => f.id == v.field }) {
+        .Some(f) => FieldReading { name: f.name.clone(), data_type: f.data_type.clone(), value: shown_value(f, v.value) },
+        .None => FieldReading { name: "(private, ID ${v.field})", data_type: "unknown", value: v.value.clone() },
+    }
+}
+
+priv fn shown_value(field: paperless.CustomField, value: std.json.Value) -> std.json.Value {
+    for choice in paperless.choices_in(field.extra_data) {
         if value.as_str_view() is .Some(id) && id == choice.id { return .Str(choice.label.clone()) }
     }
     value.clone()

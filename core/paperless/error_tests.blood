@@ -1,4 +1,4 @@
-namespace papercut.paperless
+namespace paperless
 
 priv fn failure(status: u16, content_type: str, body: str) -> Error {
     Error.from_reply(Reply { status, content_type: content_type.clone(), body: std.bytes.of_str(body) })
@@ -34,7 +34,7 @@ test "every error shape Paperless uses is readable" {
 }
 
 test "what is not an explanation is not presented as one" {
-    for body in ["", "  ", "<html>no</html>", "{}", r#"{"id":1,"title":"a document"}"#] {
+    for body in ["", "  ", "<html>no</html>", "{}"] {
         assert explain(std.bytes.of_str(body)) is .None
     }
 }

@@ -31,7 +31,7 @@ priv fn problem(name: str, value: str) -> str {
 }
 
 test "the smallest working setup is read-only" {
-    let .Ok(c) = load(.Http, [("PAPERLESS_URL", "http://paperless:8000/"), ("PAPERLESS_TOKEN", " abc\n"), ("PAPERCUT_TOKEN", CLIENT_TOKEN)]) else { assert false; return }
+    let c = load(.Http, [("PAPERLESS_URL", "http://paperless:8000/"), ("PAPERLESS_TOKEN", " abc\n"), ("PAPERCUT_TOKEN", CLIENT_TOKEN)])?
     assert c.paperless_url == "http://paperless:8000"
     assert c.paperless_token == "abc"
     assert c.public_url == "http://paperless:8000"
@@ -50,23 +50,23 @@ test "required settings are named when they are missing or blank" {
 }
 
 test "base URLs must be plain" {
-    let .Ok(c) = with("PAPERLESS_URL", "https://dms.example.com/paperless//") else { assert false; return }
+    let c = with("PAPERLESS_URL", "https://dms.example.com/paperless//")?
     assert c.paperless_url == "https://dms.example.com/paperless"
     assert problem("PAPERLESS_URL", "paperless:8000") == "PAPERLESS_URL must start with http:// or https://"
     assert problem("PAPERLESS_URL", "http://") == "PAPERLESS_URL has no host"
-    for bad in ["http://user:secret@host", "http://host/?a=b", "http://host/#x", "http://ho st"] {
+    for bad in ["http://user:secret@host", "http://host/?a=b", "http://host/#x", "http://ho st", "http://host:port", "http://host:99999"] {
         assert problem("PAPERLESS_URL", bad) == "PAPERLESS_URL must be a plain base URL such as http://paperless:8000"
     }
 }
 
 test "the public URL is only for links" {
-    let .Ok(c) = with("PAPERLESS_PUBLIC_URL", "https://docs.example.com/") else { assert false; return }
+    let c = with("PAPERLESS_PUBLIC_URL", "https://docs.example.com/")?
     assert c.public_url == "https://docs.example.com"
     assert c.paperless_url == "http://paperless:8000"
 }
 
 test "secrets can come from files" {
-    let .Ok(c) = load(.Http, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc"), ("PAPERCUT_TOKEN_FILE", "/token")]) else { assert false; return }
+    let c = load(.Http, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc"), ("PAPERCUT_TOKEN_FILE", "/token")])?
     assert c.client_auth == ClientAuth.Bearer("from-a-file-0123456789")
     assert problem("PAPERCUT_TOKEN_FILE", "/token") == "PAPERCUT_TOKEN and PAPERCUT_TOKEN_FILE are both set; keep one"
 }
@@ -88,18 +88,18 @@ test "the endpoint is never open by accident" {
     assert problem("PAPERCUT_TOKEN", "too-short") == "PAPERCUT_TOKEN is shorter than 16 characters; try: openssl rand -hex 32"
     assert problem("PAPERCUT_ALLOW_ANONYMOUS", "true") == "PAPERCUT_ALLOW_ANONYMOUS contradicts PAPERCUT_TOKEN; keep one"
     assert problem("PAPERCUT_ALLOW_ANONYMOUS", "yes") == "PAPERCUT_ALLOW_ANONYMOUS must be true or false"
-    let .Ok(c) = load(.Http, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc"), ("PAPERCUT_ALLOW_ANONYMOUS", "true")]) else { assert false; return }
+    let c = load(.Http, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc"), ("PAPERCUT_ALLOW_ANONYMOUS", "true")])?
     assert c.client_auth == .Anonymous
 }
 
 test "over stdio no client token is needed" {
-    let .Ok(c) = load(.Stdio, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc")]) else { assert false; return }
+    let c = load(.Stdio, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc")])?
     assert c.client_auth == .Anonymous
 }
 
 test "access levels include each other in order" {
     for (text, level) in [("read", Access.Read), ("write", Access.Write), ("delete", Access.Delete)] {
-        let .Ok(c) = with("PAPERCUT_ACCESS", text) else { assert false; return }
+        let c = with("PAPERCUT_ACCESS", text)?
         assert c.access == level
     }
     assert Access.Read < Access.Write && Access.Write < Access.Delete
@@ -111,12 +111,12 @@ test "numbers have limits" {
     assert problem("PAPERCUT_PORT", "http") == "PAPERCUT_PORT must be a whole number from 1 to 65535"
     assert problem("PAPERCUT_MAX_FILE_MB", "201") == "PAPERCUT_MAX_FILE_MB must be a whole number from 1 to 200"
     assert problem("PAPERCUT_WORKERS", "-1") == "PAPERCUT_WORKERS must be a whole number from 1 to 128"
-    let .Ok(c) = with("PAPERCUT_PORT", "65535") else { assert false; return }
+    let c = with("PAPERCUT_PORT", "65535")?
     assert c.port == 65_535
 }
 
 test "origins are a list, compared in lower case" {
-    let .Ok(c) = with("PAPERCUT_ALLOWED_ORIGINS", "https://Chat.example.com, ,http://a:1") else { assert false; return }
+    let c = with("PAPERCUT_ALLOWED_ORIGINS", "https://Chat.example.com, ,http://a:1")?
     assert c.allowed_origins == ["https://chat.example.com", "http://a:1"]
 }
 

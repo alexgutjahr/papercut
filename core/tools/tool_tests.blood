@@ -2,7 +2,7 @@ namespace papercut.tools
 
 test "every tool is listed once and found by its name" {
     let names: Vec<str> = []
-    for t in ALL {
+    for t in Tool.values() {
         assert !names.contains(t.name())
         names.push(t.name())
         assert Tool.from_name(t.name()) == Option.Some(t)
@@ -10,28 +10,24 @@ test "every tool is listed once and found by its name" {
     assert Tool.from_name("empty_trash") is .None
 }
 
-priv fn offered(access: papercut.Access) -> str {
-    let names: Vec<str> = []
-    for t in ALL { if t.spec().access <= access { names.push(t.name()) } }
-    std.text.join(names, " ")
+priv fn listed_for(access: papercut.Access) -> str fails { mcp.Error } {
+    std.text.join([t.name.clone() for t in catalog(access)?.tools()], " ")
 }
 
 test "each access level offers exactly its tools" {
     let read = "get_overview search_documents get_document get_document_text download_document list_metadata suggest_metadata"
     let write = "$read update_document update_documents add_note upload_document create_metadata get_task"
-    assert offered(.Read) == read
-    assert offered(.Write) == write
-    assert offered(.Delete) == "$write list_trash trash_documents restore_documents"
-    for level in [papercut.Access.Read, papercut.Access.Write, papercut.Access.Delete] { assert (try catalog(level)) is .Ok(_) }
+    assert listed_for(.Read)? == read
+    assert listed_for(.Write)? == write
+    assert listed_for(.Delete)? == "$write list_trash trash_documents restore_documents"
 }
 
-test "a tool above the access level is refused even when called by name" {
+test "a tool above the access level does not exist, even when called by name" {
     let read_only = Context { access: .Read, public_url: "", max_file_bytes: 1 }
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
-        for t in ALL {
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
+        for t in Tool.values() {
             if t.spec().access == .Read { continue }
-            assert use_tool_in(read_only, t.name(), t.spec().example)
-                == "error: ${t.name()} needs ${t.spec().access.name()} access, and this server allows read. The operator can change that with PAPERCUT_ACCESS."
+            assert use_tool_in(read_only, t.name(), t.spec().example) == "error: There is no tool named \"${t.name()}\"."
         }
         assert use_tool("no_such_tool", "{}") == "error: There is no tool named \"no_such_tool\"."
     }
@@ -40,8 +36,8 @@ test "a tool above the access level is refused even when called by name" {
 // An example that does not decode would send readers of the documentation the wrong way. The empty
 // script turns every accepted example into "unexpected request", so nothing else can pass.
 test "every documented example is accepted" {
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
-        for t in ALL {
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
+        for t in Tool.values() {
             let answer = use_tool(t.name(), t.spec().example)
             assert answer.contains("SCRIPT: no request was expected")
         }
@@ -49,7 +45,7 @@ test "every documented example is accepted" {
 }
 
 test "hints tell clients which tools to confirm" {
-    for t in ALL {
+    for t in Tool.values() {
         let spec = t.spec()
         let hints = t.definition()?.annotations ?? mcp.Tool.Annotations {}
         assert hints.read_only_hint == Option.Some(spec.effect == .Reads)
@@ -59,7 +55,7 @@ test "hints tell clients which tools to confirm" {
 }
 
 test "descriptions are sentences and schemas are closed" {
-    for t in ALL {
+    for t in Tool.values() {
         assert t.spec().description.ends_with(".")
         let schema = t.input_schema()
         assert schema.get_view("additionalProperties") is .Some(closed) && closed.encode() == "false"
@@ -67,7 +63,7 @@ test "descriptions are sentences and schemas are closed" {
 }
 
 test "arguments that are not an object are refused" {
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
         for wrong in ["[]", "7", "\"text\"", "null"] { assert use_tool("get_document", wrong).starts_with("error: Invalid arguments: ") }
     }
 }

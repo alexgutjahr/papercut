@@ -33,18 +33,16 @@ priv struct Statistics {
     priv storage_path_count: u64
 }
 
-pub fn get_overview(context: Context) -> Overview needs { papercut.paperless.Api } fails { papercut.paperless.Error } {
-    let call = papercut.paperless.Call.get("/api/statistics/", papercut.paperless.Query.new())
-    let reply = papercut.paperless.request(call)?
-    let numbers = papercut.paperless.decode<Statistics>(call, reply)?
-    let inbox_ids: Vec<u64> = numbers.inbox_tags.clone() ?? []
-    let names = papercut.paperless.names_of(.Tag, inbox_ids)?
+pub fn get_overview(context: Context) -> Overview needs { paperless.Api } fails { paperless.Error } {
+    let path = "/api/statistics/"
+    let reply = paperless.request(paperless.Call { path: path.clone() })?
+    let numbers = paperless.decode<Statistics>(path, reply)?
     Overview {
         paperless_version: reply.version.clone(),
         access: context.access.name(),
         documents: numbers.documents_total,
         in_inbox: numbers.documents_inbox,
-        inbox_tags: all_names(names, inbox_ids),
+        inbox_tags: look_up(.Tag, numbers.inbox_tags.clone() ?? [])?,
         tags: numbers.tag_count,
         correspondents: numbers.correspondent_count,
         document_types: numbers.document_type_count,
@@ -62,7 +60,7 @@ pub struct GetTaskArgs {
 @derive(std.Json, std.JsonSchema)
 pub struct TaskReport {
     pub task_id: str
-    pub progress: papercut.paperless.Progress
+    pub progress: paperless.Progress
     /// The new document, once an upload is done.
     @std.Json(omit_empty: true)
     pub document_id: Option<u64>
@@ -71,20 +69,16 @@ pub struct TaskReport {
     pub failure: Option<str>
 }
 
-pub fn get_task(args: GetTaskArgs) -> TaskReport needs { papercut.paperless.Api } fails { papercut.paperless.Error } {
-    task_report(papercut.paperless.get_task(args.task_id.trim())?)
+priv fn get_task(args: GetTaskArgs) -> TaskReport needs { paperless.Api } fails { paperless.Error } {
+    task_report(paperless.get_task(args.task_id.trim())?)
 }
 
-priv fn task_report(task: papercut.paperless.Task) -> TaskReport {
+priv fn task_report(task: paperless.Task) -> TaskReport {
     let progress = task.progress()
-    let document_id: Option<u64> = match task.result_data {
-        .Some(outcome) => outcome.document_id,
-        .None => .None,
-    }
     TaskReport {
         task_id: task.task_id.clone(),
         progress,
-        document_id,
+        document_id: if task.result_data is .Some(outcome) { outcome.document_id } else { .None },
         failure: if progress == .Failed { .Some(task.failure()) } else { .None },
     }
 }

@@ -2,28 +2,21 @@ namespace papercut.tools
 
 test "the overview says what is there and what is allowed" {
     let numbers = r#"{"documents_total":4,"documents_inbox":3,"inbox_tag":1,"inbox_tags":[1],"document_file_type_counts":[],"character_count":209,"tag_count":2,"correspondent_count":1,"document_type_count":1,"storage_path_count":0,"current_asn":0}"#
-    provide {
-        std.sys.Clock.Fixed,
-        papercut.paperless.Api.Script([papercut.paperless.on_get("/api/statistics/", numbers), papercut.paperless.on_get("/api/tags/?id__in=1&page_size=1", TAGS)]),
-    } {
-        assert use_tool("get_overview", "{}")
-            == r#"{"paperless_version":"3.6.3","access":"delete","documents":4,"in_inbox":3,"inbox_tags":["finance"],"tags":2,"correspondents":1,"document_types":1,"storage_paths":0}"#
-    }
+    assert answer([paperless.on_get("/api/statistics/", numbers), paperless.on_get("/api/tags/?id__in=1&page_size=1", TAGS)], "get_overview", "{}")?
+        == r#"{"paperless_version":"3.6.3","access":"delete","documents":4,"in_inbox":3,"inbox_tags":["finance"],"tags":2,"correspondents":1,"document_types":1,"storage_paths":0}"#
 }
 
 test "an archive without an inbox has no inbox count" {
     let numbers = r#"{"documents_total":0,"documents_inbox":null,"inbox_tag":null,"inbox_tags":null,"tag_count":0,"correspondent_count":0,"document_type_count":0,"storage_path_count":0}"#
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([papercut.paperless.on_get("/api/statistics/", numbers)]) } {
-        assert !use_tool("get_overview", "{}").contains("in_inbox")
-    }
+    assert !answer([paperless.on_get("/api/statistics/", numbers)], "get_overview", "{}")?.contains("in_inbox")
 }
 
 test "a task report carries the document or the reason, never both" {
     provide {
         std.sys.Clock.Fixed,
-        papercut.paperless.Api.Script([
-            papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "success", r#"{"document_id":12}"#)),
-            papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "revoked", "null")),
+        paperless.Api.Script([
+            paperless.on_task("t1", "success", r#"{"document_id":12}"#),
+            paperless.on_task("t1", "revoked", "null"),
         ]),
     } {
         assert use_tool("get_task", r#"{"task_id":" t1 "}"#) == r#"{"task_id":"t1","progress":"done","document_id":12}"#

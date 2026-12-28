@@ -10,7 +10,7 @@ pub fn render() -> str {
     out.push("papercut offers these tools to MCP clients. `PAPERCUT_ACCESS` decides which of them a client sees:\n")
     out.push("each level includes the ones before it.\n\n")
     out.push("| Tool | Access | What it is for |\n| --- | --- | --- |\n")
-    for tool in papercut.tools.ALL {
+    for tool in papercut.tools.Tool.values() {
         let spec = tool.spec()
         out.push("| [`${tool.name()}`](#${tool.name()}) | ${spec.access.name()} | ${spec.title} |\n")
     }
@@ -20,7 +20,7 @@ pub fn render() -> str {
     out.push("- Optional arguments can be left out. `null` only has a meaning of its own where the description says so.\n")
     out.push("- Unknown arguments are refused, so a typo never goes unnoticed.\n")
     out.push("- When something goes wrong, the result has `isError: true` and a text that says what to change.\n")
-    for tool in papercut.tools.ALL { render_tool(tool, mut out) }
+    for tool in papercut.tools.Tool.values() { render_tool(tool, mut out) }
     out
 }
 
@@ -38,18 +38,9 @@ priv fn render_tool(tool: papercut.tools.Tool, mut out: str) {
     if spec.example == "{}" { out.push("This tool takes no arguments.\n") } else { render_fields(tool.input_schema(), .Arguments, mut out) }
     out.push("\n```json\n${spec.example}\n```\n\n")
     out.push("### Result of ${tool.name()}\n\n")
-    match tool.output_schema() {
-        .Some(schema) => render_fields(schema, .Result, mut out),
-        .None => out.push(content_result(tool)),
-    }
-}
-
-/// How the tools without a structured result answer.
-priv fn content_result(tool: papercut.tools.Tool) -> str {
-    if tool == .GetDocumentText {
-        "Two text blocks: a line such as `Document 42, \"Lease\": characters 0 to 20000 of 53211. Continue with offset\n20000.`, then the text itself.\n"
-    } else {
-        "A text block with the file name, type and size, then the file: a text resource, an image, or a base64\nresource, depending on its type.\n"
+    match tool.output() {
+        .Data(schema) => render_fields(schema, .Result, mut out),
+        .Content(description) => out.push("$description\n"),
     }
 }
 
@@ -112,10 +103,10 @@ priv fn default_text(field: std.json.Value) -> str {
 
 /// A schema's type in words: `string or integer`, `list of integer`, `read, write`.
 priv fn type_name(schema: std.json.Value) -> str {
-    if schema.get_view("enum") is .Some(options) { return "one of ${joined(options, true)}" }
-    if schema.get_view("anyOf") is .Some(options) { return joined(options, false) }
+    if schema.get_view("enum") is .Some(options) { return "one of ${std.text.join(["`${o.as_str() ?? o.encode()}`" for o in entries(options)], ", ")}" }
+    if schema.get_view("anyOf") is .Some(options) { return either([type_name(o) for o in entries(options)]) }
     let .Some(kind) = schema.get_view("type") else { return "any value" }
-    if kind.is_array() { return words(kind) }
+    if kind.is_array() { return either([k.as_str() ?? k.encode() for k in entries(kind)]) }
     if kind.as_str_view() is .Some(text) {
         if text != "array" { return text.to_owned() }
         let .Some(items) = schema.get_view("items") else { return "list" }
@@ -124,29 +115,11 @@ priv fn type_name(schema: std.json.Value) -> str {
     "any value"
 }
 
-/// The alternatives in `options`: values when `quoted`, schemas otherwise.
-priv fn joined(options: std.json.Value, quoted: bool) -> str {
-    let parts: Vec<str> = []
-    for i in 0..options.len() {
-        let .Some(option) = options.at_view(i) else { continue }
-        push_type(mut parts, if quoted { "`${option.as_str() ?? option.encode()}`" } else { type_name(option) })
-    }
-    std.text.join(parts, if quoted { ", " } else { " or " })
-}
+/// The types in `names`, without `null`: every optional field accepts it, and it means the same as
+/// leaving the field out. Where it does not, the description says so.
+priv fn either(names: Vec<str>) -> str { std.text.join([n.clone() for n in names if n != "null"], " or ") }
 
-priv fn words(kinds: std.json.Value) -> str {
-    let parts: Vec<str> = []
-    for i in 0..kinds.len() {
-        if kinds.at_view(i) is .Some(kind) && kind.as_str_view() is .Some(text) { push_type(mut parts, text.to_owned()) }
-    }
-    std.text.join(parts, " or ")
-}
-
-/// Adds a type unless it is `null`, which every optional field accepts and which means the same as
-/// leaving it out. Where it does not, the description says so.
-priv fn push_type(mut parts: Vec<str>, name: str) {
-    if name != "null" { parts.push(name.clone()) }
-}
+priv fn entries(list: std.json.Value) -> Vec<std.json.Value> { [list.at(i) ?? .Null for i in 0..list.len()] }
 
 /// Text that cannot break out of a table cell.
 priv fn cell(text: str) -> str { text.replace("|", "\\|").replace("\n", " ") }

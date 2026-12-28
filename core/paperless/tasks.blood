@@ -1,8 +1,9 @@
-namespace papercut.paperless
+namespace paperless
 
-/// How long the first wait between two looks at a task is. Each wait doubles, up to [[MAX_WAIT_MS]].
+/// How long the first wait between two looks at a task is. Each wait is half as long again as the
+/// one before it, up to [[MAX_WAIT_MS]].
 priv const FIRST_WAIT_MS: u64 = 100
-priv const MAX_WAIT_MS: u64 = 2_000
+priv const MAX_WAIT_MS: u64 = 1_000
 
 /// Background work in Paperless, such as consuming an upload.
 @derive(std.Json)
@@ -57,19 +58,17 @@ pub fn get_task(task_id: str) -> Task needs { Api } fails { Error } {
     let query = Query.new()
     query.set(.TaskId, task_id)
     let page = fetch<Page<Task>>(Call.get("/api/tasks/", query))?
-    for task in move page.results { return task }
-    fail Error.NotFound("no task has the ID $task_id, or it belongs to another Paperless user")
+    page.results.remove(0) ?? fail Error.NotFound("no task has the ID $task_id, or it belongs to another Paperless user")
 }
 
 /// Looks at a task until it ends or `patience_ms` has passed, and returns its last state.
 pub fn wait_for_task(task_id: str, patience_ms: u64) -> Task needs { Api, std.sys.Clock } fails { Error } {
-    let deadline = std.sys.Clock.now().saturating_add(patience_ms * 1_000_000)
+    let timer = std.time.Timer.start()
     loop (wait_ms: u64 = FIRST_WAIT_MS) {
         let task = get_task(task_id)?
-        let now = std.sys.Clock.now()
-        if task.progress() != .Pending || now >= deadline { break task }
-        let left_ms = (deadline - now) / 1_000_000 + 1
-        std.sys.Clock.sleep(std.time.millis(std.num.min<u64>(wait_ms, left_ms).to_i64()))
-        continue(std.num.min<u64>(wait_ms * 2, MAX_WAIT_MS))
+        let waited_ms = timer.elapsed_ms()
+        if task.progress() != .Pending || waited_ms >= patience_ms { break task }
+        std.sys.Clock.sleep(std.time.millis(std.num.min<u64>(wait_ms, patience_ms - waited_ms).to_i64()))
+        continue(std.num.min<u64>(wait_ms * 3 / 2, MAX_WAIT_MS))
     }
 }

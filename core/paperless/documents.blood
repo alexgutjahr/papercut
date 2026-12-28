@@ -1,4 +1,4 @@
-namespace papercut.paperless
+namespace paperless
 
 /// The document fields a result list needs. Asking for them by name keeps the full OCR text of
 /// every hit out of the reply.
@@ -96,11 +96,11 @@ pub fn document_path(id: u64) -> str { "/api/documents/$id/" }
 /// Lists documents matching `query`, which must not set `fields` itself.
 pub fn list_documents(move query: Query) -> Page<Summary> needs { Api } fails { Error } {
     query.set(.Fields, SUMMARY_FIELDS)
-    fetch<Page<Summary>>(Call.get("/api/documents/", query))?
+    fetch(Call.get("/api/documents/", query))?
 }
 
 pub fn get_document(id: u64) -> Document needs { Api } fails { Error } {
-    fetch<Document>(Call.get(document_path(id), Query.new()))?
+    fetch(Call { path: document_path(id) })?
 }
 
 /// Every custom field definition the Paperless user may see.
@@ -111,9 +111,6 @@ pub fn custom_fields() -> Vec<CustomField> needs { Api } fails { Error } {
 }
 
 /// The choices of a `select` field; empty for every other type.
-pub fn CustomField.choices(f: CustomField) -> Vec<CustomField.Choice> {
-    match f.extra_data {
-        .Some(extra) => extra.select_options.clone() ?? [],
-        .None => [],
-    }
+pub fn choices_in(extra: Option<CustomField.Extra>) -> Vec<CustomField.Choice> {
+    extra.clone().and_then({ move data => data.select_options }) ?? []
 }

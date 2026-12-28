@@ -33,7 +33,7 @@ pub fn Server.new(config: papercut.Config, version: str) -> Server fails { mcp.E
 pub fn max_message_bytes(config: papercut.Config) -> u64 { config.max_file_bytes / 3 * 4 + 65_536 }
 
 /// The version of the Paperless behind this server, for a check at startup.
-pub fn Server.probe(s: Server) -> str needs { papercut.paperless.Api } fails { papercut.paperless.Error } {
+pub fn Server.probe(s: Server) -> str needs { paperless.Api } fails { paperless.Error } {
     papercut.tools.get_overview(s.context)?.paperless_version
 }
 
@@ -51,14 +51,13 @@ pub fn Server.open_session(s: Server) -> mcp.Session fails { mcp.Error } {
 ///
 /// The log line names the tool and how it went. Arguments and results stay out of it, because they
 /// hold the content of people's documents.
-pub fn Server.handle(s: Server, move event: mcp.Event, mut session: mcp.Session) needs { papercut.paperless.Api, std.sys.Clock, std.Log } {
+pub fn Server.handle(s: Server, move event: mcp.Event, mut session: mcp.Session) needs { paperless.Api, std.sys.Clock, std.Log } {
     match move event {
         .CallTool(call) => {
-            let started = std.sys.Clock.now()
-            let result = papercut.tools.call(call.name, call.arguments_raw, s.context)
+            let timer = std.time.Timer.start()
+            let result = papercut.tools.call(call.name, move call.arguments_raw, s.context)
             let outcome = if result.status is .Error { "error" } else { "ok" }
-            let elapsed_ms = (std.sys.Clock.now() - started) / 1_000_000
-            std.Log.info("tool call", [.Str("tool", call.name), .Str("outcome", outcome), .Uint("ms", elapsed_ms)])
+            std.Log.info("tool call", [.Str("tool", call.name), .Str("outcome", outcome), .Uint("ms", timer.elapsed_ms())])
             let _ = session.reply_tool(call.id, move result)
         },
         // The catalog has only tools, so nothing else needs an answer from here.
@@ -88,36 +87,45 @@ priv struct Envelope.Meta {
 }
 
 priv fn Envelope.version(e: Envelope) -> Option<str> {
-    let .Some(params) = e.params else { return .None }
-    let .Some(meta) = params.meta else { return .None }
-    meta.protocol_version.clone()
+    e.params?.meta?.protocol_version.clone()
 }
 
-/// Answers one POSTed message.
+/// One POSTed message, read but not answered yet. It holds what it needs of the request.
+pub struct Incoming {
+    priv session: mcp.Session
+    priv event: Option<mcp.Event>
+    priv stateless: bool
+}
+
+/// Reads one POSTed message, or fails with the answer that turns it away.
 ///
 /// MCP 2026-07-28 has no sessions. Earlier versions open with a handshake but let a server forget
 /// it, so every message gets a fresh session, and older clients' handshake is replayed first. No
 /// state survives a request: any instance can answer any message, and restarts go unnoticed.
-pub fn Server.answer(s: Server, h: Headers, body: [u8]) -> Answer needs { papercut.paperless.Api, std.sys.Clock, std.Log } {
+pub fn Server.read(s: Server, h: Headers, body: [u8]) -> Incoming fails { Answer } {
     let session = s.open_session() catch {
-        mcp.Error { message, .. } => return refusal(500, jsonrpc.ERR_INTERNAL_ERROR, "the server is misconfigured: $message"),
+        mcp.Error { message, .. } => fail refusal(500, jsonrpc.ERR_INTERNAL_ERROR, "the server is misconfigured: $message"),
     }
     let envelope = std.json.decode_bytes<Envelope>(body) ?? Envelope { method: .None, params: .None }
     let stateless = envelope.version() is .Some(_) || h.speaks_stateless()
     if stateless {
-        if header_mismatch(h, envelope) is .Some(reason) { return refusal(400, ERROR_HEADER_MISMATCH, reason) }
+        if header_mismatch(h, envelope) is .Some(reason) { fail refusal(400, ERROR_HEADER_MISMATCH, reason) }
     } else if !(envelope.method is .Some("initialize")) {
-        let .Some(version) = h.handshake_version() else {
-            return refusal(400, jsonrpc.ERR_INVALID_REQUEST, "unsupported MCP-Protocol-Version")
-        }
+        let version = h.handshake_version() ?? fail refusal(400, jsonrpc.ERR_INVALID_REQUEST, "unsupported MCP-Protocol-Version")
         replay_handshake(mut session, version)
     }
-    if session.feed(body) is .Some(event) { s.handle(move event, mut session) }
-    for message in move session.take_outbound() {
-        let text = message.bytes.to_str() ?? continue
-        return Answer { status: status_for(text, stateless), body: text }
-    }
-    Answer { status: 202 }
+    let event = session.feed(body)
+    Incoming { session, event, stateless }
+}
+
+/// Does what a message asks for and answers it. A tool call can take minutes.
+pub fn Server.answer(s: Server, move message: Incoming) -> Answer needs { paperless.Api, std.sys.Clock, std.Log } {
+    let Incoming { session, event, stateless } = move message
+    if move event is .Some(e) { s.handle(move e, mut session) }
+    let replies = session.take_outbound()
+    let reply = replies.remove(0) ?? return Answer { status: 202 }
+    let text = reply.bytes.into_str_lossy()
+    Answer { status: status_for(text, stateless), body: text }
 }
 
 /// Whether the headers announce a version without a handshake.
@@ -170,22 +178,16 @@ priv fn replay_handshake(mut session: mcp.Session, version: mcp.Version) {
     let _ = session.take_outbound()
 }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 priv struct Outcome {
-    priv error: Option<Outcome.Fault>
-}
-
-@derive(Copy, std.Json)
-priv struct Outcome.Fault {
-    priv code: i64
+    priv error: Option<jsonrpc.RpcError>
 }
 
 /// The HTTP status for a JSON-RPC reply. Older clients expect 200 for anything that got as far as
 /// being a request; stateless MCP also puts the kind of failure into the status.
 priv fn status_for(reply: str, stateless: bool) -> u16 {
     let outcome = std.json.decode<Outcome>(reply) ?? return 200
-    let .Some(fault) = outcome.error else { return 200 }
-    let code = fault.code.to_i32()
+    let .Some(jsonrpc.RpcError { code, .. }) = outcome.error else { return 200 }
     if code == jsonrpc.ERR_PARSE_ERROR || code == jsonrpc.ERR_INVALID_REQUEST { return 400 }
     if !stateless { return 200 }
     if code == jsonrpc.ERR_METHOD_NOT_FOUND { 404 } else if code == jsonrpc.ERR_INTERNAL_ERROR { 500 } else { 400 }

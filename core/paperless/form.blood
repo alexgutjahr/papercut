@@ -1,4 +1,4 @@
-namespace papercut.paperless
+namespace paperless
 
 /// A `multipart/form-data` body.
 @derive(Eq, Show)

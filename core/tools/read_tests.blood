@@ -1,46 +1,37 @@
 namespace papercut.tools
 
 test "a document shows names, labels and a link" {
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script(then_naming([papercut.paperless.on_get("/api/documents/1/", DOCUMENT)])) } {
-        assert use_tool("get_document", r#"{"id":1}"#)
-            == r#"{"id":1,"title":"Invoice","created":"2026-12-28","added":"2026-12-28T10:42:02.763996Z","modified":"2026-12-28T10:42:45.294368Z","correspondent":"Acme","tags":["finance","tax"],"original_file_name":"invoice.txt","mime_type":"text/plain","custom_fields":[{"name":"state","data_type":"select","value":"open"},{"name":"amount","data_type":"monetary","value":"EUR119.00"}],"notes":[{"id":1,"text":"checked","created":"2026-12-28T10:42:45.224829Z","author":"admin"}],"text_length":26,"can_change":true,"url":"https://docs.example.com/documents/1/details"}"#
-        assert papercut.paperless.ScriptControl.unused() == 0
-    }
+    assert answer(then_naming([paperless.on_get("/api/documents/1/", DOCUMENT)]), "get_document", r#"{"id":1}"#)?
+        == r#"{"id":1,"title":"Invoice","created":"2026-12-28","added":"2026-12-28T10:42:02.763996Z","modified":"2026-12-28T10:42:45.294368Z","correspondent":"Acme","tags":["finance","tax"],"original_file_name":"invoice.txt","mime_type":"text/plain","custom_fields":[{"name":"state","data_type":"select","value":"open"},{"name":"amount","data_type":"monetary","value":"EUR119.00"}],"notes":[{"id":1,"text":"checked","created":"2026-12-28T10:42:45.224829Z","author":"admin"}],"text_length":26,"can_change":true,"url":"https://docs.example.com/documents/1/details"}"#
 }
 
 test "objects the Paperless user may not see are marked, not dropped" {
     let document = r#"{"id":5,"title":"T","tags":[8],"correspondent":9,"custom_fields":[{"field":3,"value":1}]}"#
-    provide {
-        std.sys.Clock.Fixed,
-        papercut.paperless.Api.Script([
-            papercut.paperless.on_get("/api/documents/5/", document),
-            papercut.paperless.on_get("/api/tags/?id__in=8&page_size=1", NOTHING),
-            papercut.paperless.on_get("/api/correspondents/?id__in=9&page_size=1", NOTHING),
-            papercut.paperless.on_get("/api/custom_fields/?page_size=1000", NOTHING),
-        ]),
-    } {
-        let shown = use_tool("get_document", r#"{"id":5}"#)
-        assert shown.contains(r#""correspondent":"(private, ID 9)","tags":["(private, ID 8)"]"#)
-        assert shown.contains(r#""custom_fields":[{"name":"(private, ID 3)","data_type":"unknown","value":1}]"#)
-    }
+    let steps = [
+        paperless.on_get("/api/documents/5/", document),
+        paperless.on_get("/api/tags/?id__in=8&page_size=1", NOTHING),
+        paperless.on_get("/api/correspondents/?id__in=9&page_size=1", NOTHING),
+        paperless.on_get("/api/custom_fields/?page_size=1000", NOTHING),
+    ]
+    let shown = answer(steps, "get_document", r#"{"id":5}"#)?
+    assert shown.contains(r#""correspondent":"(private, ID 9)","tags":["(private, ID 8)"]"#)
+    assert shown.contains(r#""custom_fields":[{"name":"(private, ID 3)","data_type":"unknown","value":1}]"#)
 }
 
-priv fn read_text(content: str, arguments: str) -> str {
+priv fn read_text(content: str, arguments: str) -> str fails { paperless.MissingRequests } {
     let document = std.json.object()
     document.push("id", std.json.Value.from_u64(1))
     document.push("title", .Str("Brief"))
     document.push("tags", .List(std.buf.new<std.json.Value>()))
     document.push("content", .Str(content.clone()))
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([papercut.paperless.on_get("/api/documents/1/", document.finish().encode())]) } {
-        use_tool("get_document_text", arguments)
-    }
+    answer([paperless.on_get("/api/documents/1/", document.finish().encode())], "get_document_text", arguments)?
 }
 
 test "long texts are read in parts that fit together" {
     let text = "Grüße aus Köln €5"
-    assert read_text(text, r#"{"id":1,"limit":5}"#) == "Document 1, \"Brief\": characters 0 to 5 of 17. Continue with offset 5. | Grüße"
-    assert read_text(text, r#"{"id":1,"offset":5,"limit":10}"#) == "Document 1, \"Brief\": characters 5 to 15 of 17. Continue with offset 15. |  aus Köln "
-    assert read_text(text, r#"{"id":1,"offset":15}"#) == "Document 1, \"Brief\": characters 15 to 17 of 17. This is the end of the text. | €5"
+    assert read_text(text, r#"{"id":1,"limit":5}"#)? == "Document 1, \"Brief\": characters 0 to 5 of 17. Continue with offset 5. | Grüße"
+    assert read_text(text, r#"{"id":1,"offset":5,"limit":10}"#)? == "Document 1, \"Brief\": characters 5 to 15 of 17. Continue with offset 15. |  aus Köln "
+    assert read_text(text, r#"{"id":1,"offset":15}"#)? == "Document 1, \"Brief\": characters 15 to 17 of 17. This is the end of the text. | €5"
 }
 
 test "parts of any size add up to the whole text" {
@@ -61,25 +52,25 @@ test "parts of any size add up to the whole text" {
 }
 
 test "a text that is empty or already read says so" {
-    assert read_text("", r#"{"id":1}"#) == "Document 1 has no recognized text."
-    assert read_text("abc", r#"{"id":1,"offset":3}"#) == "error: Invalid arguments: offset 3 is past the end; the text has 3 characters."
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
+    assert read_text("", r#"{"id":1}"#)? == "Document 1 has no recognized text."
+    assert read_text("abc", r#"{"id":1,"offset":3}"#)? == "error: Invalid arguments: offset 3 is past the end; the text has 3 characters."
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
         assert use_tool("get_document_text", r#"{"id":1,"limit":100001}"#) == "error: Invalid arguments: limit must be from 1 to 100000."
     }
 }
 
-priv fn download(content_type: str, disposition: str, body: str, arguments: str) -> str {
+priv fn download(content_type: str, disposition: str, body: str, arguments: str) -> str fails { paperless.MissingRequests } {
     let original = if arguments.contains("false") { "false" } else { "true" }
-    let step = papercut.paperless.on_get("/api/documents/1/download/?original=$original", body).typed(content_type, disposition)
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([step]) } { use_tool("download_document", arguments) }
+    let step = paperless.on_get("/api/documents/1/download/?original=$original", body).typed(content_type, disposition)
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([step]) } { use_tool("download_document", arguments) }
 }
 
 test "files arrive in the form that suits them" {
-    assert download("text/plain; charset=utf-8", "attachment; filename=\"a.txt\"", "Grüße", r#"{"id":1}"#)
+    assert download("text/plain; charset=utf-8", "attachment; filename=\"a.txt\"", "Grüße", r#"{"id":1}"#)?
         == "a.txt, text/plain, 7 bytes | text paperless://documents/1/original text/plain Grüße"
-    assert download("image/png", "attachment; filename=\"a.png\"", "png", r#"{"id":1}"#)
+    assert download("image/png", "attachment; filename=\"a.png\"", "png", r#"{"id":1}"#)?
         == "a.png, image/png, 3 bytes | image image/png cG5n"
-    assert download("application/pdf", "attachment; filename=\"a.pdf\"", "%PDF", r#"{"id":1,"original":false}"#)
+    assert download("application/pdf", "attachment; filename=\"a.pdf\"", "%PDF", r#"{"id":1,"original":false}"#)?
         == "a.pdf, application/pdf, 4 bytes | blob paperless://documents/1/archived application/pdf JVBERg=="
 }
 
@@ -87,14 +78,13 @@ test "the UTF-8 file name wins, and a missing one is made up" {
     assert file_name("attachment; filename=\"2026 Rechnung.pdf\"; filename*=utf-8''2026%20M%C3%A4rz.pdf") == Option.Some("2026 März.pdf")
     assert file_name("attachment; filename=plain.pdf") == Option.Some("plain.pdf")
     assert file_name("attachment") is .None
-    assert download("", "", "x", r#"{"id":1}"#) == "document-1, application/octet-stream, 1 bytes | blob paperless://documents/1/original application/octet-stream eA=="
+    assert download("", "", "x", r#"{"id":1}"#)? == "document-1, application/octet-stream, 1 bytes | blob paperless://documents/1/original application/octet-stream eA=="
 }
 
 test "text that is not UTF-8 is delivered as bytes" {
-    let step = papercut.paperless.on_get("/api/documents/1/download/?original=true", "")
-    let papercut.paperless.Step { method, target, sends, reply } = move step
-    let latin = papercut.paperless.Step { method, target, sends, reply: papercut.paperless.Reply { content_type: "text/plain", body: [0x47, 0xFC], ..reply } }
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([latin]) } {
-        assert use_tool("download_document", r#"{"id":1}"#) == "document-1, text/plain, 2 bytes | blob paperless://documents/1/original text/plain R/w="
+    let latin = paperless.Step {
+        reply: paperless.Reply { status: 200, content_type: "text/plain", body: [0x47, 0xFC] },
+        ..paperless.on_get("/api/documents/1/download/?original=true", "")
     }
+    assert answer([latin], "download_document", r#"{"id":1}"#)? == "document-1, text/plain, 2 bytes | blob paperless://documents/1/original text/plain R/w="
 }

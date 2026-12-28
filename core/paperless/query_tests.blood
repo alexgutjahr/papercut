@@ -1,4 +1,4 @@
-namespace papercut.paperless
+namespace paperless
 
 test "values are percent-encoded, so they cannot add parameters" {
     let q = Query.new()

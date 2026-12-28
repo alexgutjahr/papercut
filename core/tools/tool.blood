@@ -4,7 +4,7 @@ namespace papercut.tools
 ///
 /// Each function below matches on this enum without a wildcard, so the compiler refuses a new tool
 /// until it has an access level, documentation, schemas and a handler.
-@derive(Copy, Eq, Show, std.Name)
+@derive(Copy, Eq, Show, std.Enum)
 pub enum Tool {
     GetOverview
     SearchDocuments
@@ -23,12 +23,6 @@ pub enum Tool {
     TrashDocuments
     RestoreDocuments
 }
-
-pub const ALL: [Tool; 16] = [
-    .GetOverview, .SearchDocuments, .GetDocument, .GetDocumentText, .DownloadDocument, .ListMetadata, .SuggestMetadata,
-    .UpdateDocument, .UpdateDocuments, .AddNote, .UploadDocument, .CreateMetadata, .GetTask,
-    .ListTrash, .TrashDocuments, .RestoreDocuments,
-]
 
 /// What a tool does to the archive.
 @derive(Copy, Eq, Show)
@@ -105,7 +99,7 @@ pub fn Tool.spec(t: Tool) -> Spec {
         },
         .UpdateDocuments => Spec {
             title: "Change metadata on many documents",
-            description: "Make the same metadata change on up to 100 documents, listed by ID. Names are checked before anything changes. Paperless works in the background; changes that take longer than 30 seconds are returned as pending tasks.",
+            description: "Make the same metadata change on up to 100 documents, listed by ID. Names are checked before anything changes; after that, each change succeeds or fails on its own. Paperless works in the background, so changes that take longer than 30 seconds are returned as pending tasks.",
             access: .Write, effect: .Changes, repeatable: true,
             example: r#"{"ids": [42, 43], "document_type": "Invoice", "remove_tags": ["inbox"]}"#,
         },
@@ -158,11 +152,10 @@ pub fn Tool.input_schema(t: Tool) -> std.json.Value {
     match t {
         .GetOverview => std.JsonSchema.json_schema<GetOverviewArgs>(),
         .SearchDocuments => std.JsonSchema.json_schema<SearchArgs>(),
-        .GetDocument => std.JsonSchema.json_schema<GetDocumentArgs>(),
+        .GetDocument | .SuggestMetadata => std.JsonSchema.json_schema<GetDocumentArgs>(),
         .GetDocumentText => std.JsonSchema.json_schema<GetTextArgs>(),
         .DownloadDocument => std.JsonSchema.json_schema<DownloadArgs>(),
         .ListMetadata => std.JsonSchema.json_schema<ListMetadataArgs>(),
-        .SuggestMetadata => std.JsonSchema.json_schema<SuggestArgs>(),
         .UpdateDocument => std.JsonSchema.json_schema<UpdateDocumentArgs>(),
         .UpdateDocuments => std.JsonSchema.json_schema<UpdateDocumentsArgs>(),
         .AddNote => std.JsonSchema.json_schema<AddNoteArgs>(),
@@ -175,28 +168,31 @@ pub fn Tool.input_schema(t: Tool) -> std.json.Value {
     }
 }
 
-/// The shape of the structured result, or `None` for tools that answer with text or files.
-pub fn Tool.output_schema(t: Tool) -> Option<std.json.Value> {
-    match t {
-        .GetOverview => .Some(std.JsonSchema.json_schema<Overview>()),
-        .SearchDocuments => .Some(std.JsonSchema.json_schema<SearchResult>()),
-        .GetDocument | .UpdateDocument => .Some(std.JsonSchema.json_schema<DocumentDetails>()),
-        .GetDocumentText | .DownloadDocument => .None,
-        .ListMetadata => .Some(std.JsonSchema.json_schema<MetadataList>()),
-        .SuggestMetadata => .Some(std.JsonSchema.json_schema<Suggestions>()),
-        .UpdateDocuments => .Some(std.JsonSchema.json_schema<BulkResult>()),
-        .AddNote => .Some(std.JsonSchema.json_schema<NoteList>()),
-        .UploadDocument | .GetTask => .Some(std.JsonSchema.json_schema<TaskReport>()),
-        .CreateMetadata => .Some(std.JsonSchema.json_schema<CreatedMetadata>()),
-        .ListTrash => .Some(std.JsonSchema.json_schema<TrashList>()),
-        .TrashDocuments => .Some(std.JsonSchema.json_schema<TrashResult>()),
-        .RestoreDocuments => .Some(std.JsonSchema.json_schema<RestoreResult>()),
-    }
+/// What a successful call returns.
+pub enum Output {
+    /// JSON of this shape.
+    Data { schema: std.json.Value }
+    /// Text or a file, described for people.
+    Content { description: str }
 }
 
-pub fn Tool.from_name(name: str) -> Option<Tool> {
-    for t in ALL { if t.name() == name { return .Some(t) } }
-    .None
+pub fn Tool.output(t: Tool) -> Output {
+    match t {
+        .GetOverview => .Data(std.JsonSchema.json_schema<Overview>()),
+        .SearchDocuments => .Data(std.JsonSchema.json_schema<SearchResult>()),
+        .GetDocument | .UpdateDocument => .Data(std.JsonSchema.json_schema<DocumentDetails>()),
+        .GetDocumentText => .Content("Two text blocks: a line such as `Document 42, \"Lease\": characters 0 to 20000 of 53211. Continue with offset 20000.`, then the text itself."),
+        .DownloadDocument => .Content("A text block with the file name, type and size, then the file: a text resource, an image, or a base64 resource, depending on its type."),
+        .ListMetadata => .Data(std.JsonSchema.json_schema<MetadataList>()),
+        .SuggestMetadata => .Data(std.JsonSchema.json_schema<Suggestions>()),
+        .UpdateDocuments => .Data(std.JsonSchema.json_schema<BulkResult>()),
+        .AddNote => .Data(std.JsonSchema.json_schema<NoteList>()),
+        .UploadDocument | .GetTask => .Data(std.JsonSchema.json_schema<TaskReport>()),
+        .CreateMetadata => .Data(std.JsonSchema.json_schema<CreatedMetadata>()),
+        .ListTrash => .Data(std.JsonSchema.json_schema<TrashList>()),
+        .TrashDocuments => .Data(std.JsonSchema.json_schema<TrashResult>()),
+        .RestoreDocuments => .Data(std.JsonSchema.json_schema<RestoreResult>()),
+    }
 }
 
 /// The tool as MCP clients see it.
@@ -211,28 +207,24 @@ pub fn Tool.definition(t: Tool) -> mcp.Tool fails { mcp.Error } {
     let tool = mcp.Tool.new(t.name(), spec.description.clone(), mcp.Schema.from_value(t.input_schema())?)
         .with_title(spec.title.clone())
         .with_annotations(annotations)
-    match t.output_schema() {
-        .Some(schema) => tool.with_output_schema(mcp.Schema.from_value(schema)?),
-        .None => tool,
+    match t.output() {
+        .Data(schema) => tool.with_output_schema(mcp.Schema.from_value(schema)?),
+        .Content(_) => tool,
     }
 }
 
-/// The tools an access level offers.
+/// The tools an access level offers. The others do not exist for its clients.
+priv fn offered(access: papercut.Access) -> Vec<Tool> { [t for t in Tool.values() if t.spec().access <= access] }
+
 pub fn catalog(access: papercut.Access) -> mcp.Catalog fails { mcp.Error } {
-    let tools: Vec<mcp.Tool> = []
-    for t in ALL { if t.spec().access <= access { tools.push(t.definition()?) } }
-    mcp.Catalog.new(tools: move tools)?
+    mcp.Catalog.new(tools: [t.definition()? for t in offered(access)])?
 }
 
 /// Runs a tool. Whatever goes wrong comes back as a tool error with an explanation, because agents
 /// can act on those.
-pub fn call(name: str, arguments: str, context: Context) -> mcp.Tool.Result needs { papercut.paperless.Api, std.sys.Clock } {
-    let .Some(tool) = Tool.from_name(name) else { return mcp.Tool.Result.error("There is no tool named \"${papercut.paperless.clip(name, 80)}\".") }
-    let needed = tool.spec().access
-    if needed > context.access {
-        return mcp.Tool.Result.error("$name needs ${needed.name()} access, and this server allows ${context.access.name()}. The operator can change that with PAPERCUT_ACCESS.")
-    }
-    try { run(tool, arguments, context)? } catch {
+pub fn call(name: str, move arguments: str, context: Context) -> mcp.Tool.Result needs { paperless.Api, std.sys.Clock } {
+    let tool = offered(context.access).find({ t => t.name() == name }) ?? return mcp.Tool.Result.error("There is no tool named \"$name\".")
+    try { run(tool, move arguments, context)? } catch {
         Invalid { message } => mcp.Tool.Result.error("Invalid arguments: $message."),
         std.json.Bad { field, expected, .. } => mcp.Tool.Result.error(describe_bad(field, expected)),
         mcp.Error { message, .. } => mcp.Tool.Result.error("The result could not be encoded: $message"),
@@ -247,29 +239,29 @@ priv fn describe_bad(field: Option<str>, expected: str) -> str {
     }
 }
 
-priv fn run(tool: Tool, arguments: str, context: Context) -> mcp.Tool.Result
-    needs { papercut.paperless.Api, std.sys.Clock }
-    fails { papercut.paperless.Error, Invalid, std.json.Bad, mcp.Error }
+priv fn run(tool: Tool, move arguments: str, context: Context) -> mcp.Tool.Result
+    needs { paperless.Api, std.sys.Clock }
+    fails { paperless.Error, Invalid, std.json.Bad, mcp.Error }
 {
     match tool {
         .GetOverview => {
             std.json.decode<GetOverviewArgs>(arguments)?
-            mcp.Tool.Result.structured<Overview>(get_overview(context)?)?
+            mcp.Tool.Result.structured(get_overview(context)?)?
         },
-        .SearchDocuments => mcp.Tool.Result.structured<SearchResult>(search_documents(std.json.decode<SearchArgs>(arguments)?)?)?,
-        .GetDocument => mcp.Tool.Result.structured<DocumentDetails>(get_document(std.json.decode<GetDocumentArgs>(arguments)?, context)?)?,
-        .GetDocumentText => get_document_text(std.json.decode<GetTextArgs>(arguments)?)?,
-        .DownloadDocument => download_document(std.json.decode<DownloadArgs>(arguments)?)?,
-        .ListMetadata => mcp.Tool.Result.structured<MetadataList>(list_metadata(std.json.decode<ListMetadataArgs>(arguments)?)?)?,
-        .SuggestMetadata => mcp.Tool.Result.structured<Suggestions>(suggest_metadata(std.json.decode<SuggestArgs>(arguments)?)?)?,
-        .UpdateDocument => mcp.Tool.Result.structured<DocumentDetails>(update_document(std.json.decode<UpdateDocumentArgs>(arguments)?, context)?)?,
-        .UpdateDocuments => mcp.Tool.Result.structured<BulkResult>(update_documents(std.json.decode<UpdateDocumentsArgs>(arguments)?)?)?,
-        .AddNote => mcp.Tool.Result.structured<NoteList>(add_note(std.json.decode<AddNoteArgs>(arguments)?)?)?,
-        .UploadDocument => mcp.Tool.Result.structured<TaskReport>(upload_document(std.json.decode<UploadArgs>(arguments)?, context)?)?,
-        .CreateMetadata => mcp.Tool.Result.structured<CreatedMetadata>(create_metadata(std.json.decode<CreateMetadataArgs>(arguments)?)?)?,
-        .GetTask => mcp.Tool.Result.structured<TaskReport>(get_task(std.json.decode<GetTaskArgs>(arguments)?)?)?,
-        .ListTrash => mcp.Tool.Result.structured<TrashList>(list_trash(std.json.decode<ListTrashArgs>(arguments)?)?)?,
-        .TrashDocuments => mcp.Tool.Result.structured<TrashResult>(trash_documents(std.json.decode<TrashDocumentsArgs>(arguments)?)?)?,
-        .RestoreDocuments => mcp.Tool.Result.structured<RestoreResult>(restore_documents(std.json.decode<RestoreDocumentsArgs>(arguments)?)?)?,
+        .SearchDocuments => mcp.Tool.Result.structured(search_documents(std.json.decode(arguments)?)?)?,
+        .GetDocument => mcp.Tool.Result.structured(get_document(std.json.decode(arguments)?, context)?)?,
+        .GetDocumentText => get_document_text(std.json.decode(arguments)?)?,
+        .DownloadDocument => download_document(std.json.decode(arguments)?)?,
+        .ListMetadata => mcp.Tool.Result.structured(list_metadata(std.json.decode(arguments)?)?)?,
+        .SuggestMetadata => mcp.Tool.Result.structured(suggest_metadata(std.json.decode(arguments)?)?)?,
+        .UpdateDocument => mcp.Tool.Result.structured(update_document(std.json.decode(arguments)?, context)?)?,
+        .UpdateDocuments => mcp.Tool.Result.structured(update_documents(std.json.decode(arguments)?)?)?,
+        .AddNote => mcp.Tool.Result.structured(add_note(std.json.decode(arguments)?)?)?,
+        .UploadDocument => mcp.Tool.Result.structured(upload_document(std.json.decode(arguments)?, context)?)?,
+        .CreateMetadata => mcp.Tool.Result.structured(create_metadata(std.json.decode(arguments)?)?)?,
+        .GetTask => mcp.Tool.Result.structured(get_task(std.json.decode(arguments)?)?)?,
+        .ListTrash => mcp.Tool.Result.structured(list_trash(std.json.decode(arguments)?)?)?,
+        .TrashDocuments => mcp.Tool.Result.structured(trash_documents(std.json.decode(arguments)?)?)?,
+        .RestoreDocuments => mcp.Tool.Result.structured(restore_documents(std.json.decode(arguments)?)?)?,
     }
 }

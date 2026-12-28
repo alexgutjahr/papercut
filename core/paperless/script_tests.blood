@@ -1,5 +1,5 @@
 /// A Paperless that answers from a script, for tests.
-namespace papercut.paperless
+namespace paperless
 
 /// One request a test expects, and the reply it gets.
 struct Step {
@@ -22,90 +22,96 @@ fn on(method: Method, target: str, status: u16, body: str) -> Step {
 
 fn on_get(target: str, body: str) -> Step { on(.Get, target, 200, body) }
 
-/// Expects `sends` as the request's JSON body.
-fn Step.sending(move s: Step, sends: str) -> Step {
-    let Step { method, target, sends: _, reply } = move s
-    Step { method, target, sends: .Some(sends.clone()), reply }
+/// Expects a look at the task `id`, which has reached `status`.
+fn on_task(id: str, status: str, result: str) -> Step {
+    on_get("/api/tasks/?task_id=$id", "{\"count\":1,\"next\":null,\"results\":[{\"task_id\":\"$id\",\"status\":\"$status\",\"result_data\":$result}]}")
 }
+
+/// Expects `sends` as the request's JSON body.
+fn Step.sending(move s: Step, sends: str) -> Step { Step { sends: .Some(sends.clone()), ..s } }
 
 fn Step.typed(move s: Step, content_type: str, disposition: str) -> Step {
     let Step { method, target, sends, reply } = move s
     Step { method, target, sends, reply: Reply { content_type: content_type.clone(), disposition: disposition.clone(), ..reply } }
 }
 
+/// Requests a script expected that never came.
+@derive(Eq, Show)
+struct MissingRequests { requests: Vec<str> }
+
 priv struct ScriptState {
+    /// What is still expected.
     priv steps: Vec<Step>
-    priv next: u64
     priv last_form: str
 }
 
 priv fn new_state(move steps: Vec<Step>) -> std.sync.Shared<std.sync.Mutex<ScriptState>> {
-    std.sync.Shared.new_mutex<ScriptState>(ScriptState { steps, next: 0, last_form: "" })
+    std.sync.Shared.new_mutex(ScriptState { steps, last_form: "" })
 }
 
 /// What a test can ask about its script.
 shareable service ScriptControl {
-    /// How many expected requests never came.
-    fn unused() -> u64;
     /// The bytes of the last form sent, as text.
     fn last_form() -> str;
 }
 
 /// Answers `steps` strictly in order. A request that differs in method, path, query or body is
-/// reported as [[Unreachable]] with both versions, which no test mistakes for success.
-layer Api.Script(move steps: Vec<Step>): Api, ScriptControl {
+/// reported as `Error.Unreachable` with both versions, which no test mistakes for success. Steps
+/// that are left over fail the test.
+layer Api.Script(move steps: Vec<Step>): Api, ScriptControl fails { MissingRequests } {
     let state: std.sync.Shared<std.sync.Mutex<ScriptState>> = new_state(move steps)
+    defer expect_used_up(state)?
 
-    fn send(call: Call) -> Reply fails { Unreachable, TooLarge } {
-        let answer = std.sync.Shared.with_mutex<ScriptState, Result<Reply, str>>(state, |mut s: ScriptState| -> Result<Reply, str> { advance(mut s, call) })
-        match move answer {
-            .Ok(reply) => reply,
-            .Err(reason) => fail Unreachable { reason },
-        }
-    }
-    fn unused() -> u64 {
-        std.sync.Shared.with_mutex<ScriptState, u64>(state, |mut s: ScriptState| -> u64 { s.steps.len() - s.next })
-    }
-    fn last_form() -> str {
-        std.sync.Shared.with_mutex<ScriptState, str>(state, |mut s: ScriptState| -> str { s.last_form.clone() })
-    }
+    fn send(move call: Call) -> Reply fails { Error } { std.sync.Shared.with_mutex(state, { mut s => advance(mut s, call)? }) }
+    fn last_form() -> str { std.sync.Shared.with_mutex(state, { mut s => s.last_form.clone() }) }
 }
 
-priv fn verb(method: Method) -> str {
-    match method {
-        .Get => "GET",
-        .Post => "POST",
-        .Patch => "PATCH",
-        .Delete => "DELETE",
-    }
+priv fn expect_used_up(state: std.sync.Shared<std.sync.Mutex<ScriptState>>) fails { MissingRequests } {
+    let requests = std.sync.Shared.with_mutex(state, { mut s => [step.request_line() for step in s.steps] })
+    if !requests.is_empty() { fail MissingRequests { requests } }
 }
 
-priv fn advance(mut s: ScriptState, call: Call) -> Result<Reply, str> {
-    let target = if call.query.is_empty() { call.path.clone() } else { "${call.path}?${call.query}" }
-    let got = "${verb(call.method)} $target"
-    if s.next >= s.steps.len() { return .Err("SCRIPT: no request was expected, got $got") }
-    let want = "${verb(s.steps[s.next].method)} ${s.steps[s.next].target}"
-    if got != want { return .Err("SCRIPT: expected $want, got $got") }
-    if s.steps[s.next].sends is .Some(expected) {
-        let sent = match call.body {
-            .Json(text) => text.clone(),
-            _ => "no JSON",
-        }
-        if sent != expected { return .Err("SCRIPT: expected the body $expected, got $sent") }
+priv fn advance(mut s: ScriptState, call: Call) -> Reply fails { Error } {
+    let step = s.steps.remove(0) ?? fail Error.Unreachable("SCRIPT: no request was expected, got ${call.request_line()}")
+    if step.difference(call) is .Some(text) {
+        // The test should report this surprise, not the requests it prevented.
+        s.steps = []
+        fail Error.Unreachable("SCRIPT: $text")
     }
     if call.body is .Form(form) { s.last_form = std.text.from_utf8_lossy(form.bytes) }
-    let reply = s.steps[s.next].reply.clone()
-    s.next += 1
-    .Ok(reply)
+    step.reply
+}
+
+priv fn Step.request_line(s: Step) -> str { "${s.method.name().upper()} ${s.target}" }
+
+priv fn Call.request_line(c: Call) -> str {
+    let target = if c.query.is_empty() { c.path.clone() } else { "${c.path}?${c.query}" }
+    "${c.method.name().upper()} $target"
+}
+
+/// How `call` differs from what the step expects, if it does.
+priv fn Step.difference(s: Step, call: Call) -> Option<str> {
+    let (want, got) = (s.request_line(), call.request_line())
+    if want != got { return .Some("expected $want, got $got") }
+    let .Some(body) = s.sends else { return .None }
+    let sent = match call.body {
+        .Json(text) => text.clone(),
+        _ => "no JSON",
+    }
+    if sent == body { .None } else { .Some("expected the body $body, got $sent") }
 }
 
 test "a script refuses anything it does not expect" {
-    provide { Api.Script([on_get("/api/tags/", "[]")]) } {
-        let .Err(problem) = try request(Call { path: "/api/other/" }) else { assert false; return }
-        assert problem == Error.Unreachable("SCRIPT: expected GET /api/tags/, got GET /api/other/")
-        assert ScriptControl.unused() == 1
-        request(Call { path: "/api/tags/" })?
-        assert ScriptControl.unused() == 0
-        assert (try request(Call { path: "/api/tags/" })) is .Err(_)
+    provide { Api.Script([on_get("/api/tags/", "[]"), on_get("/api/tags/", "[]")]) } {
+        assert (try request(Call { path: "/api/other/" })) == Result.Err(Error.Unreachable("SCRIPT: expected GET /api/tags/, got GET /api/other/"))
     }
+    provide { Api.Script([on_get("/api/tags/", "[]")]) } {
+        let _ = request(Call { path: "/api/tags/" })?
+        assert (try request(Call { path: "/api/tags/" })) == Result.Err(Error.Unreachable("SCRIPT: no request was expected, got GET /api/tags/"))
+    }
+}
+
+test "a script reports what was never requested" {
+    let outcome = try { provide { Api.Script([on_get("/api/tags/", "[]")]) } { () } }
+    assert outcome == Result.Err(MissingRequests { requests: ["GET /api/tags/"] })
 }

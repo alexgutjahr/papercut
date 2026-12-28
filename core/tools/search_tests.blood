@@ -2,41 +2,32 @@ namespace papercut.tools
 
 test "a text search returns names, snippets and no document text" {
     let hits = r#"{"count":21,"next":"http://p/api/documents/?page=2","previous":null,"results":[{"id":1,"title":"Invoice","created":"2026-12-28","added":"2026-12-28T10:42:02Z","correspondent":4,"document_type":null,"storage_path":null,"tags":[1,2],"archive_serial_number":17,"page_count":3,"__search_hit__":{"score":3.69,"highlights":"<b>Invoice</b> R&amp;D &lt;2026&gt;\nAcme","note_highlights":null,"rank":1}}],"corrected_query":null}"#
-    provide {
-        std.sys.Clock.Fixed,
-        papercut.paperless.Api.Script([
-            papercut.paperless.on_get("/api/documents/?text=invoice&page=1&page_size=20&$LISTED", hits),
-            papercut.paperless.on_get("/api/tags/?id__in=1%2C2&page_size=2", TAGS),
-            papercut.paperless.on_get("/api/correspondents/?id__in=4&page_size=1", CORRESPONDENTS),
-        ]),
-    } {
-        assert use_tool("search_documents", r#"{"text":"invoice"}"#)
-            == r#"{"total":21,"page":1,"next_page":2,"documents":[{"id":1,"title":"Invoice","created":"2026-12-28","added":"2026-12-28T10:42:02Z","correspondent":"Acme","tags":["finance","tax"],"archive_serial_number":17,"page_count":3,"snippet":"Invoice R&D <2026>\nAcme"}]}"#
-    }
+    let steps = [
+        paperless.on_get("/api/documents/?text=invoice&page=1&page_size=20&$LISTED", hits),
+        paperless.on_get("/api/tags/?id__in=1%2C2&page_size=2", TAGS),
+        paperless.on_get("/api/correspondents/?id__in=4&page_size=1", CORRESPONDENTS),
+    ]
+    assert answer(steps, "search_documents", r#"{"text":"invoice"}"#)?
+        == r#"{"total":21,"page":1,"next_page":2,"documents":[{"id":1,"title":"Invoice","created":"2026-12-28","added":"2026-12-28T10:42:02Z","correspondent":"Acme","tags":["finance","tax"],"archive_serial_number":17,"page_count":3,"snippet":"Invoice R&D <2026>\nAcme"}]}"#
 }
 
 test "every filter reaches Paperless under its own name" {
     let target = "/api/documents/?query=type%3Ainvoice&tags__id__all=1%2C5&tags__id__none=6&correspondent__id__in=4&document_type__id__in=7&storage_path__id__in=8&archive_serial_number=9&is_in_inbox=false&created__date__gte=2026-01-01&created__date__lte=2026-02-01&added__date__gte=2026-03-01&added__date__lte=2026-04-01&custom_field_query=%5B%22amount%22%2C%22gt%22%2C100%5D&ordering=title&page=3&page_size=50&$LISTED"
-    provide {
-        std.sys.Clock.Fixed,
-        papercut.paperless.Api.Script([
-            papercut.paperless.on_get("/api/tags/?name__iexact=finance", found(1, "finance")),
-            papercut.paperless.on_get("/api/correspondents/?name__iexact=Acme", found(4, "Acme")),
-            papercut.paperless.on_get(target, NOTHING),
-        ]),
-    } {
-        let arguments = r#"{"query":"type:invoice","tags":["finance",5],"exclude_tags":[6],"correspondent":"Acme","document_type":7,"storage_path":8,"archive_serial_number":9,"in_inbox":false,"created_from":"2026-01-01","created_to":"2026-02-01","added_from":"2026-03-01","added_to":"2026-04-01","custom_field_query":["amount","gt",100],"order":"title","page":3,"limit":50}"#
-        assert use_tool("search_documents", arguments) == r#"{"total":0,"page":3,"documents":[]}"#
-        assert papercut.paperless.ScriptControl.unused() == 0
-    }
+    let steps = [
+        paperless.on_get("/api/tags/?name__iexact=finance", found(1, "finance")),
+        paperless.on_get("/api/correspondents/?name__iexact=Acme", found(4, "Acme")),
+        paperless.on_get(target, NOTHING),
+    ]
+    let arguments = r#"{"query":"type:invoice","tags":["finance",5],"exclude_tags":[6],"correspondent":"Acme","document_type":7,"storage_path":8,"archive_serial_number":9,"in_inbox":false,"created_from":"2026-01-01","created_to":"2026-02-01","added_from":"2026-03-01","added_to":"2026-04-01","custom_field_query":["amount","gt",100],"order":"title","page":3,"limit":50}"#
+    assert answer(steps, "search_documents", arguments)? == r#"{"total":0,"page":3,"documents":[]}"#
 }
 
 test "query can narrow down a text or title search" {
     provide {
         std.sys.Clock.Fixed,
-        papercut.paperless.Api.Script([
-            papercut.paperless.on_get("/api/documents/?text=a&query=type%3Ab&page=1&page_size=20&$LISTED", NOTHING),
-            papercut.paperless.on_get("/api/documents/?title_search=a&query=type%3Ab&page=1&page_size=20&$LISTED", NOTHING),
+        paperless.Api.Script([
+            paperless.on_get("/api/documents/?text=a&query=type%3Ab&page=1&page_size=20&$LISTED", NOTHING),
+            paperless.on_get("/api/documents/?title_search=a&query=type%3Ab&page=1&page_size=20&$LISTED", NOTHING),
         ]),
     } {
         for arguments in [r#"{"text":"a","query":"type:b"}"#, r#"{"title":"a","query":"type:b"}"#] {
@@ -47,10 +38,8 @@ test "query can narrow down a text or title search" {
 
 test "what a document lacks can be searched for" {
     let target = "/api/documents/?correspondent__isnull=true&document_type__isnull=true&storage_path__isnull=true&is_tagged=false&archive_serial_number__isnull=true&ordering=-created&page=1&page_size=20&$LISTED"
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([papercut.paperless.on_get(target, NOTHING)]) } {
-        assert use_tool("search_documents", r#"{"missing":["correspondent","document_type","storage_path","tags","archive_serial_number"]}"#)
-            == r#"{"total":0,"page":1,"documents":[]}"#
-    }
+    assert answer([paperless.on_get(target, NOTHING)], "search_documents", r#"{"missing":["correspondent","document_type","storage_path","tags","archive_serial_number"]}"#)?
+        == r#"{"total":0,"page":1,"documents":[]}"#
 }
 
 test "full-text results keep their ranking unless an order is asked for" {
@@ -62,7 +51,7 @@ test "full-text results keep their ranking unless an order is asked for" {
 }
 
 test "contradictory searches are refused before any request" {
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
         for pair in [r#"{"text":"a","similar_to":2}"#, r#"{"text":"a","title":"b"}"#, r#"{"title":"b","similar_to":2}"#] {
             assert use_tool("search_documents", pair) == "error: Invalid arguments: use only one of text, title and similar_to."
         }
@@ -76,17 +65,12 @@ test "contradictory searches are refused before any request" {
 }
 
 test "a misspelled argument is refused instead of ignored" {
-    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
         assert use_tool("search_documents", r#"{"tag":["finance"]}"#).contains("\"tag\"")
     }
 }
 
 test "an unknown tag stops the search" {
-    provide {
-        std.sys.Clock.Fixed,
-        papercut.paperless.Api.Script([papercut.paperless.on_get("/api/tags/?name__iexact=nope", NOTHING)]),
-    } {
-        assert use_tool("search_documents", r#"{"tags":["nope"]}"#)
-            == "error: There is no tag named \"nope\". Look up the existing names first, or use an ID."
-    }
+    assert answer([paperless.on_get("/api/tags/?name__iexact=nope", NOTHING)], "search_documents", r#"{"tags":["nope"]}"#)?
+        == "error: There is no tag named \"nope\". Look up the existing names first, or use an ID."
 }

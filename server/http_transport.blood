@@ -22,24 +22,24 @@ layer Exchange.Front(gate: papercut.gateway.Gate): http.Exchange {
         }
     }
 
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if meta.route_id == ROUTE_HEALTH { return .Reply(http.Response.text(200, "ok\n")) }
-        // GET on the endpoint would open a stream for server-initiated messages. There are none, and
-        // the specification asks for 405 then.
-        if meta.match_status == 405 {
-            let is_health = std.text.from_utf8_lossy(req.path()) == HEALTH_PATH
-            return .Reply(http.Response.wrong_method(if is_health { "GET, HEAD" } else { "POST" }))
-        }
-        .Reply(http.Response.status(meta.match_status))
+    /// GET on the endpoint would open a stream for server-initiated messages. There are none, and the
+    /// specification asks for 405 then.
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(http.unmatched_response(req) ?? http.Response.text(200, "ok\n"))
     }
 }
 
 /// Answers messages on worker threads, because a tool call waits for Paperless.
 layer WorkerHandler.Mcp(server: papercut.gateway.Server): http.WorkerHandler
-    needs { papercut.paperless.Api, std.sys.Clock, std.Log }
+    needs { paperless.Api, std.sys.Clock, std.Log }
 {
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        .Reply(to_response(server.answer(headers_of(req), req.body_bytes())))
+        let message = server.read(headers_of(req), req.body_bytes()) catch { refusal => return .Reply(to_response(refusal)) }
+        // The message has been read, and a tool call can take minutes, so an upload must not stay in
+        // memory here. The buffer holds the client's token too, which is why it is wiped first.
+        req.rx.zeroize()
+        req.rx = std.bytes.Bytes.new()
+        .Reply(to_response(server.answer(move message)))
     }
 }
 

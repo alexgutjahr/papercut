@@ -1,7 +1,6 @@
 /// The program: sockets, environment and clock around the `papercut` package, which has the logic.
 Package {
     name: "papercut_server"
-    version: "0.1.0"
     entry: "papercut_server.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

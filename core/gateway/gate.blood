@@ -50,17 +50,11 @@ priv fn Gate.allows_origin(g: Gate, origin: str) -> bool {
 }
 
 priv fn is_loopback_origin(origin: str) -> bool {
-    let host = if origin.starts_with("http://") { origin[7..] } else if origin.starts_with("https://") { origin[8..] } else { return false }
-    for name in ["localhost", "127.0.0.1", "[::1]"] {
-        if host == name { return true }
-        if host.starts_with("$name:") { return is_digits(host[name.len() + 1..]) }
-    }
-    false
-}
-
-priv fn is_digits(text: str) -> bool {
-    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
-    !text.is_empty()
+    let url = std.url.parse_view(origin) ?? return false
+    let is_local = url.host == "localhost" || url.host == "127.0.0.1" || url.host == "[::1]"
+    let port = if url.port is .Some(number) { ":$number" } else { "" }
+    // An origin is a scheme, a host and a port. Rebuilding it refuses everything else a URL can hold.
+    is_local && (url.scheme == "http" || url.scheme == "https") && origin == "${url.scheme}://${url.host}$port"
 }
 
 priv fn Gate.allows_client(g: Gate, authorization: Option<str>) -> bool {
@@ -80,13 +74,13 @@ priv fn is_json(content_type: Option<str>) -> bool {
     value.split(";")[0].trim().lower() == "application/json"
 }
 
-/// A JSON-RPC error that answers no particular request.
-pub fn refusal(status: u16, code: i32, message: str) -> Answer {
-    let error = std.json.object()
-    error.push("code", std.json.Value.from_i64(code.to_i64()))
-    error.push("message", .Str(message.clone()))
-    let body = std.json.object()
-    body.push("jsonrpc", .Str("2.0"))
-    body.push("error", error.finish())
-    Answer { status, body: body.finish().encode() }
+/// A JSON-RPC error that answers no particular request, so it has no `id`.
+@derive(std.Json)
+priv struct Refusal {
+    priv jsonrpc: str = "2.0"
+    priv error: jsonrpc.RpcError
+}
+
+priv fn refusal(status: u16, code: i32, message: str) -> Answer {
+    Answer { status, body: std.json.encode(Refusal { error: jsonrpc.RpcError.new(code, message.clone()) }) }
 }

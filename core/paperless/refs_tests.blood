@@ -1,11 +1,12 @@
-namespace papercut.paperless
+namespace paperless
 
 test "in JSON a number is an ID and a string is a name" {
     assert std.json.decode<Ref>("7")? == Ref.Id(7)
     assert std.json.decode<Ref>("\"2024\"")? == Ref.Name("2024")
     assert std.json.encode<Ref>(.Id(7)) == "7"
     assert std.json.encode<Ref>(.Name("a \"b\"")) == r#""a \"b\"""#
-    for wrong in ["-1", "1.5", "true", "null", "[1]"] {
+    assert std.json.decode<Ref>("\" tax \"")? == Ref.Name("tax")
+    for wrong in ["-1", "0", "1.5", "true", "null", "[1]", "\"\"", "\"  \""] {
         let .Err(problem) = try std.json.decode<Ref>(wrong) else { assert false; return }
         assert problem.expected == "an ID (number) or a name (string)"
     }
@@ -17,7 +18,7 @@ test "IDs are used as they are" {
 
 test "names are looked up in the right list" {
     provide { Api.Script([on_get("/api/document_types/?name__iexact=Tax%20%26%20law", r#"{"count":1,"next":null,"results":[{"id":3,"name":"tax & law"}]}"#)]) } {
-        assert resolve(.DocumentType, .Name(" Tax & law "))? == 3
+        assert resolve(.DocumentType, .Name("Tax & law"))? == 3
     }
 }
 

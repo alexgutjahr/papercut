@@ -1,9 +1,9 @@
 /// Settings, read once at startup from environment variables.
 namespace papercut
 
-pub const DEFAULT_PORT: u16 = 8080
-pub const DEFAULT_WORKERS: u64 = 16
-pub const DEFAULT_MAX_FILE_MB: u64 = 20
+priv const DEFAULT_PORT: u16 = 8080
+priv const DEFAULT_WORKERS: u64 = 16
+priv const DEFAULT_MAX_FILE_MB: u64 = 20
 pub const BYTES_PER_MB: u64 = 1_048_576
 priv const MAX_FILE_MB_LIMIT: u64 = 200
 priv const MAX_WORKERS: u64 = 128
@@ -11,7 +11,7 @@ priv const MAX_WORKERS: u64 = 128
 priv const MIN_CLIENT_TOKEN_LEN: u64 = 16
 
 /// How much an agent may change in Paperless. Each level includes the ones before it.
-@derive(Copy, Eq, Ord, Show, std.Name)
+@derive(Copy, Eq, Ord, Show, std.Enum)
 pub enum Access {
     Read
     Write
@@ -88,17 +88,15 @@ priv fn secret(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails
 
 /// Both tokens travel in an HTTP header, which cannot carry anything but plain characters.
 priv fn header_safe(variable: str, value: str) -> str fails { ConfigError } {
-    for i in 0..value.len() {
-        if value.byte(i) <= ' ' || value.byte(i) > '~' { fail refuse(variable, "may only contain printable ASCII characters, without spaces") }
-    }
+    if value.find_byte_from(0, { c => c <= ' ' || c > '~' }) is .Some(_) { fail refuse(variable, "may only contain printable ASCII characters, without spaces") }
     value.clone()
 }
 
 priv fn number(name: str, default_value: u64, low: u64, high: u64) -> u64 needs { std.sys.Env } fails { ConfigError } {
     let .Some(text) = setting(name) else { return default_value }
-    let value = std.num.parse_u64(text) ?? fail refuse(name, "must be a whole number from $low to $high")
-    if value < low || value > high { fail refuse(name, "must be a whole number from $low to $high") }
-    value
+    let value: Option<u64> = try std.num.parse_u64(text)
+    if value is .Some(n) && n >= low && n <= high { return n }
+    fail refuse(name, "must be a whole number from $low to $high")
 }
 
 priv fn switch(name: str) -> bool needs { std.sys.Env } fails { ConfigError } {
@@ -112,29 +110,18 @@ priv fn switch(name: str) -> bool needs { std.sys.Env } fails { ConfigError } {
 
 /// A base URL without its trailing slash.
 priv fn base_url(name: str, raw: str) -> str fails { ConfigError } {
-    let scheme_len: u64 = if raw.starts_with("http://") { 7 } else if raw.starts_with("https://") { 8 } else {
-        fail refuse(name, "must start with http:// or https://")
+    if !raw.starts_with("http://") && !raw.starts_with("https://") { fail refuse(name, "must start with http:// or https://") }
+    let url = std.url.parse_view(raw) ?? fail refuse(name, "must be a plain base URL such as http://paperless:8000")
+    if url.host.is_empty() { fail refuse(name, "has no host") }
+    if raw.contains("@") || url.query is .Some(_) || url.fragment is .Some(_) {
+        fail refuse(name, "must be a plain base URL such as http://paperless:8000")
     }
-    let end = raw.len()
-    while end > scheme_len && raw.byte(end - 1) == '/' { end -= 1 }
-    if end == scheme_len { fail refuse(name, "has no host") }
-    for i in scheme_len..end {
-        let c = raw.byte(i)
-        if c <= ' ' || c == '?' || c == '#' || c == '@' {
-            fail refuse(name, "must be a plain base URL such as http://paperless:8000")
-        }
-    }
-    raw[0..end].clone()
+    raw.trim_matches("/")
 }
 
 priv fn access_level(name: str) -> Access needs { std.sys.Env } fails { ConfigError } {
     let .Some(text) = setting(name) else { return .Read }
-    match text {
-        "read" => .Read,
-        "write" => .Write,
-        "delete" => .Delete,
-        _ => fail refuse(name, "must be read, write or delete"),
-    }
+    Access.from_name(text) ?? fail refuse(name, "must be read, write or delete")
 }
 
 priv fn client_auth(transport: Transport) -> ClientAuth needs { std.sys.Env, std.sys.Fs } fails { ConfigError } {

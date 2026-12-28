@@ -1,4 +1,4 @@
-namespace papercut.paperless
+namespace paperless
 
 /// Every query parameter the adapter sends.
 ///
@@ -65,9 +65,7 @@ pub fn Query.new() -> Query { Query {} }
 
 pub fn Query.set(mut q: Query, param: Param, value: str) {
     if !q.encoded.is_empty() { q.encoded.push("&") }
-    q.encoded.push(param.name())
-    q.encoded.push("=")
-    std.url.encode_component(mut q.encoded, value)
+    std.url.push_query(mut q.encoded, param.name(), value, .Percent)
 }
 
 pub fn Query.set_number(mut q: Query, param: Param, value: u64) { q.set(param, "$value") }
@@ -87,11 +85,4 @@ pub fn Query.set_ids(mut q: Query, param: Param, ids: [u64]) {
 
 pub fn Query.text(q: Query) -> str { q.encoded.clone() }
 
-priv fn join_ids(ids: [u64]) -> str {
-    let out = ""
-    for id in ids {
-        if !out.is_empty() { out.push(",") }
-        out.push_u64(id)
-    }
-    out
-}
+priv fn join_ids(ids: [u64]) -> str { std.text.join(["$id" for id in ids], ",") }

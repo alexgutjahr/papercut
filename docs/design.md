@@ -1,6 +1,6 @@
 # Design
 
-This document explains what papercut is meant to do, how it is built, and why. It describes version 0.1.0, written against Paperless-ngx 3.6.3 (REST API version 10) and Blood 0.0.25.
+This document explains what papercut is meant to do, how it is built, and why.
 
 ## Goal
 
@@ -39,7 +39,7 @@ agent ──MCP──▶ server ──▶ gateway ──▶ tools ──▶ pape
 
 **Changes are relative.** Tools add and remove tags and fields; there is no way to replace all of them by accident. For a single document, papercut reads the current values and writes the new set. A change made by someone else in the few milliseconds between is lost, because the API offers no protection against that. Bulk changes do not have this gap.
 
-**Bulk changes need IDs.** The API also accepts a filter, and an empty filter means every document. papercut only sends explicit IDs, at most 100 at a time.
+**Bulk changes need IDs.** The API also accepts a filter, and an empty filter means every document. papercut only sends explicit IDs, at most 100 at a time. Paperless makes the changes of one request one after the other and cannot undo them, so each has its own outcome in the result.
 
 **Access levels remove tools.** With `read`, the tools that change something do not exist for the agent, rather than failing when called. The default is `read`. Deleting for good is not available at any level.
 
@@ -63,11 +63,7 @@ The order of checks for HTTP requests matters. Origin, token and content type ar
 
 ## Testing
 
-| Level       | What it shows                                                                                                                   | Runs against             |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| Unit tests  | Each tool sends exactly the expected requests and handles every kind of answer.                                                 | a scripted Paperless     |
-| End to end  | Paperless still understands these requests, and the image works as the README recommends to run it.                             | a real Paperless and OCR |
-| Conformance | Other MCP clients can rely on papercut, as judged by the [official suite](https://github.com/modelcontextprotocol/conformance). | the image                |
+[CONTRIBUTING.md](../CONTRIBUTING.md#tests) describes the three levels of tests.
 
 Dependabot proposes new Paperless versions as pull requests. The end-to-end tests then show whether the API has changed in a way that matters, before anyone updates.
 

@@ -1,6 +1,6 @@
 namespace papercut.tools
 
-pub const MAX_TEXT_LIMIT: u64 = 100_000
+priv const MAX_TEXT_LIMIT: u64 = 100_000
 
 @derive(Copy, std.Json, std.JsonSchema)
 @std.Json(deny_unknown_fields)
@@ -9,10 +9,10 @@ pub struct GetDocumentArgs {
     pub id: u64
 }
 
-pub fn get_document(args: GetDocumentArgs, context: Context) -> DocumentDetails
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+priv fn get_document(args: GetDocumentArgs, context: Context) -> DocumentDetails
+    needs { paperless.Api } fails { paperless.Error }
 {
-    details(papercut.paperless.get_document(args.id)?, context)?
+    details(paperless.get_document(args.id)?, context)?
 }
 
 @derive(Copy, std.Json, std.JsonSchema)
@@ -27,11 +27,11 @@ pub struct GetTextArgs {
 }
 
 /// A header line that says which part this is, then the text itself, unescaped.
-pub fn get_document_text(args: GetTextArgs) -> mcp.Tool.Result
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+priv fn get_document_text(args: GetTextArgs) -> mcp.Tool.Result
+    needs { paperless.Api } fails { paperless.Error, Invalid }
 {
     if args.limit == 0 || args.limit > MAX_TEXT_LIMIT { fail Invalid { message: "limit must be from 1 to $MAX_TEXT_LIMIT" } }
-    let document = papercut.paperless.get_document(args.id)?
+    let document = paperless.get_document(args.id)?
     let total = document.content.char_count()
     if total == 0 { return mcp.Tool.Result.text("Document ${args.id} has no recognized text.") }
     if args.offset >= total { fail Invalid { message: "offset ${args.offset} is past the end; the text has $total characters" } }
@@ -54,8 +54,7 @@ priv fn byte_of_char(text: str, at: u64, count: u64) -> u64 {
     let i = at
     let left = count
     while i < text.len() && left > 0 {
-        i += 1
-        while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+        i += std.text.scalar_len(text.byte(i))
         left -= 1
     }
     i
@@ -72,12 +71,12 @@ pub struct DownloadArgs {
 
 /// The file in the form agents can use best: text as text, pictures as pictures, the rest as an
 /// embedded binary resource.
-pub fn download_document(args: DownloadArgs) -> mcp.Tool.Result
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+priv fn download_document(args: DownloadArgs) -> mcp.Tool.Result
+    needs { paperless.Api } fails { paperless.Error }
 {
-    let query = papercut.paperless.Query.new()
+    let query = paperless.Query.new()
     query.set_flag(.Original, args.original)
-    let reply = papercut.paperless.request(papercut.paperless.Call.get("/api/documents/${args.id}/download/", query))?
+    let reply = paperless.request(paperless.Call.get("/api/documents/${args.id}/download/", query))?
     let mime_type = media_type(reply.content_type)
     let name = file_name(reply.disposition) ?? "document-${args.id}"
     let header = "$name, $mime_type, ${reply.body.len()} bytes"
@@ -104,15 +103,14 @@ priv fn media_type(content_type: str) -> str {
 /// The file name in a `Content-Disposition` header, preferring its UTF-8 form.
 priv fn file_name(disposition: str) -> Option<str> {
     for part in disposition.split(";") {
-        let field = part.trim()
-        if !field.starts_with("filename*=") { continue }
+        let field = std.text.strip_prefix(part.trim(), "filename*=") ?? continue
         let quote = field.find("''") ?? continue
         let decoded = ""
         if (try std.url.decode_segment(field[quote + 2..], mut decoded)) is .Ok(_) { return .Some(decoded) }
     }
     for part in disposition.split(";") {
-        let field = part.trim()
-        if field.starts_with("filename=") { return .Some(field.replace("filename=", "").replace("\"", "").clone()) }
+        let quoted = std.text.strip_prefix(part.trim(), "filename=") ?? continue
+        return .Some(quoted.trim_matches("\""))
     }
     .None
 }

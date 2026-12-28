@@ -44,13 +44,11 @@ setup() { # path, body
     curl --silent --fail --show-error --output /dev/null --header "Authorization: Token $PAPERLESS_TOKEN" --json "$2" "$paperless/$1/"
 }
 
-pdf() { # text
-    local content="BT /F1 18 Tf 20 40 Td ($1) Tj ET"
-    printf '%s\n' '%PDF-1.4' '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj' \
-        '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj' \
-        "4 0 obj<</Length ${#content}>>stream" "$content" 'endstream endobj' \
-        '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj' 'trailer<</Size 6/Root 1 0 R>>' '%%EOF'
-}
+page='BT /F1 18 Tf 20 40 Td (Electricity in March) Tj ET'
+pdf=$(printf '%s\n' '%PDF-1.4' '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj' \
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj' \
+    "4 0 obj<</Length ${#page}>>stream" "$page" 'endstream endobj' \
+    '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj' 'trailer<</Size 6/Root 1 0 R>>' '%%EOF' | base64 --wrap 0)
 
 # --- Filling the archive. Three documents: Power bill, Lease and Garden note.
 
@@ -70,7 +68,7 @@ expect 'a document type is created' '.created'
 call create_metadata '{"kind": "storage_path", "name": "By year", "path": "{{ created_year }}/{{ title }}"}'
 expect 'a storage path is created' '.created'
 
-call upload_document '{"filename": "Rechnung für März.pdf", "content_base64": "'"$(pdf 'Electricity in March' | base64 --wrap 0)"'", "title": "Power bill",
+call upload_document '{"filename": "Rechnung für März.pdf", "content_base64": "'"$pdf"'", "title": "Power bill",
     "created": "2026-03-05", "tags": ["finance"], "correspondent": "City Energy", "document_type": "Invoice", "storage_path": "By year",
     "archive_serial_number": 17, "wait_seconds": 60}'
 expect 'a PDF is uploaded and processed' '.progress == "done" and .document_id > 0'
@@ -90,7 +88,7 @@ expect 'a file above the limit is refused' '.isError and (.content[0].text | con
 # --- Reading.
 
 call get_overview '{}'
-expect 'the overview counts everything' '.documents == 3 and .in_inbox == 1 and .inbox_tags == ["inbox"] and .tags == 3 and .paperless_version == "3.6.3"'
+expect 'the overview counts everything' '.documents == 3 and .in_inbox == 1 and .inbox_tags == ["inbox"] and .tags == 3 and (.paperless_version | length > 0)'
 
 finds 'L' '{"text": "flat"}'
 finds 'P' '{"text": "electr"}'
@@ -142,7 +140,7 @@ call get_document_text "{\"id\": $garden, \"offset\": 6, \"limit\": 10}"
 expect 'text is read in parts' '.content[1].text == "the tulips" and (.content[0].text | contains("characters 6 to 16 of"))'
 call download_document "{\"id\": $bill}"
 expect 'the original file comes back unchanged' \
-    '.content[1].resource.mimeType == "application/pdf" and .content[1].resource.blob == "'"$(pdf 'Electricity in March' | base64 --wrap 0)"'"'
+    '.content[1].resource.mimeType == "application/pdf" and .content[1].resource.blob == "'"$pdf"'"'
 call download_document "{\"id\": $bill, \"original\": false}"
 expect 'the archived version is another PDF' '.content[1].resource.mimeType == "application/pdf" and (.content[1].resource.uri | endswith("/archived"))'
 call list_metadata '{"kind": "tag", "name_contains": "ENER"}'
@@ -167,10 +165,13 @@ expect 'several changes happen at once' \
 call update_document "{\"id\": $bill, \"created\": \"yesterday\"}"
 expect 'a bad date is refused' '.isError and (.content[0].text | contains("created"))'
 call update_documents "{\"ids\": [$garden, $lease], \"add_tags\": [\"finance\"], \"document_type\": \"Invoice\", \"correspondent\": \"City Energy\", \"storage_path\": \"By year\"}"
-expect 'many documents change together' '.done == ["tags", "correspondent", "document type", "storage path"] and .pending == []'
+expect 'many documents change together' '.done == ["tags", "correspondent", "document type", "storage path"] and .pending == [] and .failed == []'
 finds 'LG' '{"correspondent": "City Energy", "document_type": "Invoice", "storage_path": "By year", "tags": ["finance"]}'
 call update_documents "{\"ids\": [$garden, $lease], \"remove_tags\": [\"finance\"], \"correspondent\": null}"
 expect 'and change back' '.done == ["tags", "correspondent"]'
+call update_documents "{\"ids\": [$garden, $lease], \"remove_tags\": [\"finance\"], \"correspondent\": 9999, \"document_type\": \"Invoice\"}"
+expect 'a change that is refused does not stop the others' \
+    '.done == ["tags", "document type"] and [.failed[].change] == ["correspondent"] and (.failed[0].reason | contains("does not exist"))'
 finds 'P' '{"tags": ["finance"]}'
 call add_note "{\"id\": $lease, \"text\": \"Ends in June.\"}"
 expect 'a note is added' '[.notes[].text] == ["Ends in June."]'

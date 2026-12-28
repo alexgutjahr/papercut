@@ -1,4 +1,4 @@
-namespace papercut.paperless
+namespace paperless
 
 test "a form has the exact bytes of multipart/form-data" {
     let form = Form.builder(b"hello")

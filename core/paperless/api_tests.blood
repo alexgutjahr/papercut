@@ -1,16 +1,14 @@
-namespace papercut.paperless
+namespace paperless
 
 test "a success reply with an error member is a rejection" {
     provide { Api.Script([on_get("/api/tasks/", r#"{"error":"the queue is down"}"#)]) } {
-        let .Err(problem) = try fetch<Queued>(Call { path: "/api/tasks/" }) else { assert false; return }
-        assert problem == Error.Rejected("the queue is down")
+        assert (try fetch<Queued>(Call { path: "/api/tasks/" })).err() == Option.Some(Error.Rejected("the queue is down"))
     }
 }
 
 test "a success reply of the wrong shape is reported without its content" {
     provide { Api.Script([on_get("/api/tasks/", r#"{"count":1,"secret":"do not repeat"}"#)]) } {
-        let .Err(problem) = try fetch<Queued>(Call { path: "/api/tasks/" }) else { assert false; return }
-        assert problem == Error.Unexpected("the reply to /api/tasks/ does not have the expected shape")
+        assert (try fetch<Queued>(Call { path: "/api/tasks/" })).err() == Option.Some(Error.Unexpected("the reply to /api/tasks/ does not have the expected shape"))
     }
 }
 

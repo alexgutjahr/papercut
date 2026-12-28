@@ -1,6 +1,6 @@
 namespace papercut.tools
 
-pub const MAX_SEARCH_LIMIT: u64 = 100
+priv const MAX_SEARCH_LIMIT: u64 = 100
 
 @derive(Copy, Eq, Show, std.Json, std.JsonSchema)
 @std.Json(rename_all: "snake_case")
@@ -36,12 +36,12 @@ pub struct SearchArgs {
     /// Find documents whose content resembles the document with this ID.
     pub similar_to: Option<u64>
     /// Only documents that carry all of these tags.
-    pub tags: Vec<papercut.paperless.Ref> = []
+    pub tags: Vec<paperless.Ref> = []
     /// Only documents that carry none of these tags.
-    pub exclude_tags: Vec<papercut.paperless.Ref> = []
-    pub correspondent: Option<papercut.paperless.Ref>
-    pub document_type: Option<papercut.paperless.Ref>
-    pub storage_path: Option<papercut.paperless.Ref>
+    pub exclude_tags: Vec<paperless.Ref> = []
+    pub correspondent: Option<paperless.Ref>
+    pub document_type: Option<paperless.Ref>
+    pub storage_path: Option<paperless.Ref>
     pub archive_serial_number: Option<u64>
     /// Only documents that lack all of this metadata, for finding what still needs filing.
     pub missing: Vec<Gap> = []
@@ -75,12 +75,12 @@ pub struct SearchResult {
     pub documents: Vec<ListedDocument>
 }
 
-pub fn search_documents(args: SearchArgs) -> SearchResult
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+priv fn search_documents(args: SearchArgs) -> SearchResult
+    needs { paperless.Api } fails { paperless.Error, Invalid }
 {
     check_page(args.page, args.limit, MAX_SEARCH_LIMIT)?
     let query = search_query(args)?
-    let page = papercut.paperless.list_documents(move query)?
+    let page = paperless.list_documents(move query)?
     SearchResult {
         total: page.count,
         page: args.page,
@@ -89,16 +89,16 @@ pub fn search_documents(args: SearchArgs) -> SearchResult
     }
 }
 
-priv fn search_query(args: SearchArgs) -> papercut.paperless.Query
-    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+priv fn search_query(args: SearchArgs) -> paperless.Query
+    needs { paperless.Api } fails { paperless.Error, Invalid }
 {
-    let query = papercut.paperless.Query.new()
+    let query = paperless.Query.new()
     let ranked = add_search_terms(args, mut query)?
-    query.set_ids(.TagsAll, papercut.paperless.resolve_all(.Tag, args.tags)?)
-    query.set_ids(.TagsNone, papercut.paperless.resolve_all(.Tag, args.exclude_tags)?)
-    if args.correspondent is .Some(target) { query.set_number(.CorrespondentIn, papercut.paperless.resolve(.Correspondent, target)?) }
-    if args.document_type is .Some(target) { query.set_number(.DocumentTypeIn, papercut.paperless.resolve(.DocumentType, target)?) }
-    if args.storage_path is .Some(target) { query.set_number(.StoragePathIn, papercut.paperless.resolve(.StoragePath, target)?) }
+    query.set_ids(.TagsAll, paperless.resolve_all(.Tag, args.tags)?)
+    query.set_ids(.TagsNone, paperless.resolve_all(.Tag, args.exclude_tags)?)
+    if args.correspondent is .Some(target) { query.set_number(.CorrespondentIn, paperless.resolve(.Correspondent, target)?) }
+    if args.document_type is .Some(target) { query.set_number(.DocumentTypeIn, paperless.resolve(.DocumentType, target)?) }
+    if args.storage_path is .Some(target) { query.set_number(.StoragePathIn, paperless.resolve(.StoragePath, target)?) }
     if args.archive_serial_number is .Some(number) { query.set_number(.ArchiveSerialNumber, number) }
     for gap in args.missing { add_gap(gap, mut query) }
     if args.in_inbox is .Some(inside) { query.set_flag(.IsInInbox, inside) }
@@ -115,7 +115,7 @@ priv fn search_query(args: SearchArgs) -> papercut.paperless.Query
 
 /// Adds the full-text part, if any, and reports whether there is one, because Paperless ranks those
 /// results by relevance. It searches in one way at a time, and only `query` can narrow that down.
-priv fn add_search_terms(args: SearchArgs, mut query: papercut.paperless.Query) -> bool fails { Invalid } {
+priv fn add_search_terms(args: SearchArgs, mut query: paperless.Query) -> bool fails { Invalid } {
     let kinds: u64 = 0
     if args.text is .Some(words) { kinds += 1; query.set(.Text, words) }
     if args.title is .Some(words) { kinds += 1; query.set(.TitleSearch, words) }
@@ -129,7 +129,7 @@ priv fn add_search_terms(args: SearchArgs, mut query: papercut.paperless.Query) 
     kinds > 0
 }
 
-priv fn add_gap(gap: Gap, mut query: papercut.paperless.Query) {
+priv fn add_gap(gap: Gap, mut query: paperless.Query) {
     match gap {
         .Correspondent => query.set_flag(.CorrespondentMissing, true),
         .DocumentType => query.set_flag(.DocumentTypeMissing, true),

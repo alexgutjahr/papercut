@@ -1,4 +1,4 @@
-namespace papercut.paperless
+namespace paperless
 
 /// The longest explanation passed on from a Paperless error reply.
 priv const MAX_DETAIL: u64 = 600
@@ -66,35 +66,17 @@ pub fn Error.from_reply(reply: Reply) -> Error {
 ///
 /// Paperless uses several shapes: `{"detail": ".."}`, `{"error": ".."}`, `{"field": [".."]}`,
 /// nested objects per list item, a bare list, and plain text.
-pub fn explain(body: [u8]) -> Option<str> {
+priv fn explain(body: [u8]) -> Option<str> {
     let text = std.text.from_utf8_lossy(body)
     let out = ""
     match try std.json.Value.parse(text) {
-        .Ok(value) => {
-            if value.is_object() && !names_a_problem(value) { return .None }
-            collect(value, "", mut out)
-        },
+        .Ok(value) => collect(value, "", mut out),
         .Err(_) => {
             let plain = text.trim()
             if !plain.starts_with("<") { out.push(plain) }
         },
     }
     if out.is_empty() { .None } else { .Some(clip(out, MAX_DETAIL)) }
-}
-
-/// Whether every member could be an error: a message, or a list or object of messages. A document
-/// or a page of results has numbers and flags, so it does not qualify.
-priv fn names_a_problem(value: std.json.Value) -> bool {
-    match value {
-        .Object { keys: _, values } => {
-            for i in 0..values.len() {
-                let member = values.get(i)
-                if !(member.is_str() || member.is_array() || member.is_object()) { return false }
-            }
-            values.len() > 0
-        },
-        _ => false,
-    }
 }
 
 priv fn collect(value: std.json.Value, path: str, mut out: str) {
@@ -119,9 +101,7 @@ priv fn child_path(parent: str, key: str) -> str {
 }
 
 /// The first `limit` bytes of `text`, cut between characters.
-pub fn clip(text: str, limit: u64) -> str {
+priv fn clip(text: str, limit: u64) -> str {
     if text.len() <= limit { return text.clone() }
-    let end = limit
-    while end > 0 && !text.is_char_boundary(end) { end -= 1 }
-    "${text[0..end]}..."
+    "${text[0..text.floor_char_boundary(limit)]}..."
 }

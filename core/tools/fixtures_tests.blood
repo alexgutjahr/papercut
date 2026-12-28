@@ -17,32 +17,34 @@ fn everything_allowed() -> Context {
 /// A list reply with one entry, as a lookup by name gets it.
 fn found(id: u64, name: str) -> str { "{\"count\":1,\"next\":null,\"results\":[{\"id\":$id,\"name\":\"$name\"}]}" }
 
-fn task(id: str, status: str, result: str) -> str {
-    "{\"count\":1,\"next\":null,\"results\":[{\"task_id\":\"$id\",\"status\":\"$status\",\"result_data\":$result}]}"
-}
-
 /// The requests that turn [[DOCUMENT]]'s IDs into names.
-fn naming_requests() -> Vec<papercut.paperless.Step> {
+fn naming_requests() -> Vec<paperless.Step> {
     [
-        papercut.paperless.on_get("/api/tags/?id__in=1%2C2&page_size=2", TAGS),
-        papercut.paperless.on_get("/api/correspondents/?id__in=4&page_size=1", CORRESPONDENTS),
-        papercut.paperless.on_get("/api/custom_fields/?page_size=1000", FIELDS),
+        paperless.on_get("/api/tags/?id__in=1%2C2&page_size=2", TAGS),
+        paperless.on_get("/api/correspondents/?id__in=4&page_size=1", CORRESPONDENTS),
+        paperless.on_get("/api/custom_fields/?page_size=1000", FIELDS),
     ]
 }
 
 /// `first`, then the requests of [[naming_requests]].
-fn then_naming(move first: Vec<papercut.paperless.Step>) -> Vec<papercut.paperless.Step> {
+fn then_naming(move first: Vec<paperless.Step>) -> Vec<paperless.Step> {
     for step in move naming_requests() { first.push(step) }
     first
 }
 
+/// What a tool answers while Paperless follows `steps`.
+fn answer(steps: [paperless.Step], name: str, arguments: str) -> str fails { paperless.MissingRequests } {
+    provide { std.sys.Clock.Test, paperless.Api.Script([step.clone() for step in steps]) } { use_tool(name, arguments) }
+}
+
 /// Runs a tool the way an agent does, with JSON in and out. Errors come back as `error: ..`.
-fn use_tool(name: str, arguments: str) -> str needs { papercut.paperless.Api, std.sys.Clock } {
+fn use_tool(name: str, arguments: str) -> str needs { paperless.Api, std.sys.Clock } {
     use_tool_in(everything_allowed(), name, arguments)
 }
 
-fn use_tool_in(context: Context, name: str, arguments: str) -> str needs { papercut.paperless.Api, std.sys.Clock } {
-    let result = call(name, arguments, context)
+fn use_tool_in(context: Context, name: str, arguments: str) -> str needs { paperless.Api, std.sys.Clock } {
+    let result = call(name, arguments.clone(), context)
+    if Tool.from_name(name) is .Some(tool) && !(result.status is .Error) { assert fits_schemas(tool, arguments, result) }
     let text = ""
     for part in result.content {
         if !text.is_empty() { text.push(" | ") }
@@ -55,4 +57,26 @@ fn use_tool_in(context: Context, name: str, arguments: str) -> str needs { paper
         })
     }
     if result.status is .Error { "error: $text" } else { text }
+}
+
+/// Whether a successful call agrees with the schemas agents get for the tool.
+priv fn fits_schemas(tool: Tool, arguments: str, result: mcp.Tool.Result) -> bool {
+    if !fits(tool.input_schema(), arguments) { return false }
+    match (tool.output(), result.structured) {
+        (.Data(schema), .Some(content)) => fits(schema, content.as_str()),
+        (.Content(_), .None) => true,
+        _ => false,
+    }
+}
+
+/// Whether the object in `json` has only members `schema` lists, and all it requires. The compiler
+/// derives what is inside them together with the schema, so only this level can disagree.
+priv fn fits(schema: std.json.Value, json: str) -> bool {
+    let object = std.json.Value.parse(json) ?? return false
+    let std.json.Value.Object { keys, .. } = object else { return false }
+    let known = schema.get("properties") ?? return false
+    for i in 0..keys.len() { if known.get_view(keys.get(i)) is .None { return false } }
+    let required = schema.get("required") ?? return true
+    for i in 0..required.len() { if object.get_view((required.at(i) ?? .Null).as_str() ?? "") is .None { return false } }
+    true
 }

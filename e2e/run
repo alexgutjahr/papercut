@@ -3,6 +3,7 @@
 # everything again.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
+export COMPOSE_PROGRESS=quiet
 
 # Removes only what compose.yaml describes, including the volumes with the test documents.
 # shellcheck disable=SC2329 # The trap calls it.
@@ -15,17 +16,19 @@ finish() {
 trap finish EXIT
 
 echo 'Starting Paperless and building the images ...'
-docker compose --progress quiet up --detach paperless
-docker compose --progress quiet --profile tests build --quiet
-docker compose --progress quiet up --detach --wait paperless
+docker compose --profile tests build --quiet &
+build=$!
+docker compose up --detach paperless
+wait "$build"
+docker compose up --detach --wait paperless
 PAPERLESS_TOKEN=$(docker compose exec -T paperless python3 manage.py drf_create_token admin | grep -oE '[0-9a-f]{40}')
 export PAPERLESS_TOKEN
-docker compose --progress quiet up --detach --wait papercut papercut-anonymous
+docker compose up --detach --wait papercut papercut-anonymous
 
 failed=0
-docker compose --progress quiet run --rm --no-deps -T tests || failed=1
+docker compose run --rm --no-deps -T tests || failed=1
 for version in 2025-11-25 2026-07-28; do
-    if output=$(docker compose --progress quiet run --rm --no-deps -T conformance server --url http://localhost:8080/mcp \
+    if output=$(docker compose run --rm --no-deps -T conformance server --url http://localhost:8080/mcp \
         --suite all --spec-version "$version" --expected-failures /expected-failures.yaml 2>&1); then
         echo "ok    MCP conformance $version"
     else

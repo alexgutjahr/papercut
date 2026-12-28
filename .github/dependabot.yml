@@ -1,5 +1,4 @@
-# Keeps the pinned versions fresh. Blood, dprint and typos are pinned by checksum in the Dockerfile,
-# which Dependabot cannot update.
+# Keeps the pinned versions fresh, except the three downloads that CONTRIBUTING.md lists.
 version: 2
 updates:
   - package-ecosystem: github-actions
