@@ -1,0 +1,316 @@
+namespace papercut.tools
+
+pub const MAX_BULK_DOCUMENTS: u64 = 100
+/// How long a bulk change may take before the tool returns its task instead of the outcome.
+priv const BULK_PATIENCE_MS: u64 = 30_000
+
+@derive(std.Json, std.JsonSchema)
+pub struct CustomFieldInput {
+    pub field: papercut.paperless.Ref
+    /// Text for string, longtext, url, date (YYYY-MM-DD) and monetary (such as EUR12.50) fields; a number for integer and float; true or false for boolean; the choice's label for select; a list of document IDs for documentlink.
+    pub value: std.json.Value
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct UpdateDocumentArgs {
+    /// The document's ID.
+    pub id: u64
+    pub title: Option<str>
+    /// The date on the document itself, YYYY-MM-DD.
+    pub created: Option<str>
+    /// null removes the correspondent.
+    pub correspondent: std.FieldPatch<papercut.paperless.Ref>
+    /// null removes the document type.
+    pub document_type: std.FieldPatch<papercut.paperless.Ref>
+    /// null removes the storage path.
+    pub storage_path: std.FieldPatch<papercut.paperless.Ref>
+    /// null removes the number.
+    pub archive_serial_number: std.FieldPatch<u64>
+    /// Tags to add; tags already on the document stay.
+    pub add_tags: Vec<papercut.paperless.Ref> = []
+    pub remove_tags: Vec<papercut.paperless.Ref> = []
+    /// Custom fields to add or overwrite; all others keep their value.
+    pub set_custom_fields: Vec<CustomFieldInput> = []
+    pub remove_custom_fields: Vec<papercut.paperless.Ref> = []
+}
+
+pub fn update_document(args: UpdateDocumentArgs, context: Context) -> DocumentDetails
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+{
+    let body = std.json.object()
+    let changes: u64 = 0
+    if args.title is .Some(title) { changes += 1; body.push("title", .Str(title.clone())) }
+    if args.created is .Some(date) { changes += 1; body.push("created", .Str(date.clone())) }
+    if patch_value(.Correspondent, args.correspondent)? is .Some(value) { changes += 1; body.push("correspondent", value) }
+    if patch_value(.DocumentType, args.document_type)? is .Some(value) { changes += 1; body.push("document_type", value) }
+    if patch_value(.StoragePath, args.storage_path)? is .Some(value) { changes += 1; body.push("storage_path", value) }
+    match args.archive_serial_number {
+        .Unchanged => (),
+        .Clear => { changes += 1; body.push("archive_serial_number", .Null) },
+        .Set(number) => { changes += 1; body.push("archive_serial_number", std.json.Value.from_u64(number)) },
+    }
+    let tag_edit = resolve_tag_edit(args.add_tags, args.remove_tags)?
+    let field_edit = resolve_field_edit(args.set_custom_fields, args.remove_custom_fields)?
+    if !tag_edit.is_empty() || !field_edit.is_empty() {
+        // Paperless replaces both lists as a whole, so the new ones start from what is there now.
+        let current = papercut.paperless.get_document(args.id)?
+        if !tag_edit.is_empty() { changes += 1; body.push("tags", id_list(tag_edit.apply(current.tags))) }
+        if !field_edit.is_empty() { changes += 1; body.push("custom_fields", field_list(field_edit.apply(current.custom_fields))) }
+    }
+    if changes == 0 { fail Invalid { message: "nothing to change: give at least one field besides id" } }
+    let call = papercut.paperless.Call.json<std.json.Value>(.Patch, papercut.paperless.document_path(args.id), body.finish())
+    details(papercut.paperless.fetch<papercut.paperless.Document>(call)?, context)?
+}
+
+/// The JSON value a patch stands for, or `None` to leave the field alone.
+priv fn patch_value(kind: papercut.paperless.Kind, patch: std.FieldPatch<papercut.paperless.Ref>) -> Option<std.json.Value>
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+{
+    match patch {
+        .Unchanged => .None,
+        .Clear => .Some(.Null),
+        .Set(target) => .Some(std.json.Value.from_u64(papercut.paperless.resolve(kind, target)?)),
+    }
+}
+
+priv fn id_list(ids: [u64]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for id in ids { items.push(std.json.Value.from_u64(id)) }
+    .List(items)
+}
+
+priv fn field_list(values: Vec<papercut.paperless.FieldValue>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for v in values {
+        let entry = std.json.object()
+        entry.push("field", std.json.Value.from_u64(v.field))
+        entry.push("value", v.value)
+        items.push(entry.finish())
+    }
+    .List(items)
+}
+
+/// Tags to add to and remove from whatever a document has.
+@derive(Eq, Show)
+pub struct TagEdit {
+    pub add: Vec<u64> = []
+    pub remove: Vec<u64> = []
+}
+
+pub fn TagEdit.is_empty(e: TagEdit) -> bool { e.add.is_empty() && e.remove.is_empty() }
+
+/// The document's tags after the edit, in their old order with new ones at the end.
+pub fn TagEdit.apply(e: TagEdit, current: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in current { if !e.remove.contains(id) && !out.contains(id) { out.push(id) } }
+    for id in e.add { if !out.contains(id) { out.push(id) } }
+    out
+}
+
+priv fn resolve_tag_edit(add: [papercut.paperless.Ref], remove: [papercut.paperless.Ref]) -> TagEdit
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+{
+    let edit = TagEdit { add: papercut.paperless.resolve_all(.Tag, add)?, remove: papercut.paperless.resolve_all(.Tag, remove)? }
+    for id in edit.add {
+        if edit.remove.contains(id) { fail Invalid { message: "the tag with ID $id is in both add_tags and remove_tags" } }
+    }
+    edit
+}
+
+/// Custom field values to set on and remove from whatever a document has.
+@derive(Eq, Show)
+pub struct FieldEdit {
+    pub set: Vec<papercut.paperless.FieldValue> = []
+    pub remove: Vec<u64> = []
+}
+
+pub fn FieldEdit.is_empty(e: FieldEdit) -> bool { e.set.is_empty() && e.remove.is_empty() }
+
+/// The document's field values after the edit. Fields the edit does not name keep their value.
+pub fn FieldEdit.apply(e: FieldEdit, current: Vec<papercut.paperless.FieldValue>) -> Vec<papercut.paperless.FieldValue> {
+    let out: Vec<papercut.paperless.FieldValue> = []
+    for v in current {
+        if !e.remove.contains(v.field) && !e.sets(v.field) { out.push(v.clone()) }
+    }
+    for v in e.set { out.push(v.clone()) }
+    out
+}
+
+priv fn FieldEdit.sets(e: FieldEdit, field: u64) -> bool {
+    for v in e.set { if v.field == field { return true } }
+    false
+}
+
+priv fn resolve_field_edit(set: Vec<CustomFieldInput>, remove: [papercut.paperless.Ref]) -> FieldEdit
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+{
+    let edit = FieldEdit {}
+    if set.is_empty() && remove.len() == 0 { return edit }
+    let fields = papercut.paperless.custom_fields()?
+    for target in remove { edit.remove.push(find_field(fields, target)?.id) }
+    for input in set {
+        let field = find_field(fields, input.field)?
+        if edit.sets(field.id) || edit.remove.contains(field.id) {
+            fail Invalid { message: "custom field \"${field.name}\" is given more than once" }
+        }
+        edit.set.push(papercut.paperless.FieldValue { field: field.id, value: stored_value(field, input.value)? })
+    }
+    edit
+}
+
+priv fn find_field(fields: Vec<papercut.paperless.CustomField>, target: papercut.paperless.Ref) -> papercut.paperless.CustomField
+    fails { papercut.paperless.Error }
+{
+    for f in fields {
+        let hit = match target {
+            .Id(id) => f.id == id,
+            .Name(name) => f.name.lower() == name.trim().lower(),
+        }
+        if hit { return f.clone() }
+    }
+    let name = match target {
+        .Id(id) => "ID $id",
+        .Name(name) => name.clone(),
+    }
+    fail papercut.paperless.Error.UnknownName { kind: .CustomField, name }
+}
+
+/// The value Paperless stores: for a `select` field the choice's ID, found by its label.
+priv fn stored_value(field: papercut.paperless.CustomField, value: std.json.Value) -> std.json.Value fails { Invalid } {
+    let choices = field.choices()
+    if choices.is_empty() || value.is_null() { return value.clone() }
+    let labels = ""
+    if value.as_str_view() is .Some(text) {
+        for choice in choices {
+            if choice.id == text || choice.label.lower() == text.trim().lower() { return .Str(choice.id.clone()) }
+            if !labels.is_empty() { labels.push(", ") }
+            labels.push(choice.label)
+        }
+        fail Invalid { message: "custom field \"${field.name}\" has no choice \"$text\"; choose from: $labels" }
+    }
+    fail Invalid { message: "custom field \"${field.name}\" needs the label of one of its choices" }
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct UpdateDocumentsArgs {
+    /// The IDs of the documents to change, from 1 to 100 of them.
+    pub ids: Vec<u64>
+    pub add_tags: Vec<papercut.paperless.Ref> = []
+    pub remove_tags: Vec<papercut.paperless.Ref> = []
+    /// null removes the correspondent.
+    pub correspondent: std.FieldPatch<papercut.paperless.Ref>
+    /// null removes the document type.
+    pub document_type: std.FieldPatch<papercut.paperless.Ref>
+    /// null removes the storage path.
+    pub storage_path: std.FieldPatch<papercut.paperless.Ref>
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct BulkResult {
+    /// How many documents were asked to change.
+    pub documents: u64
+    /// The changes Paperless has finished.
+    pub done: Vec<str>
+    /// Changes still running; check them with get_task.
+    pub pending: Vec<PendingChange>
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct PendingChange {
+    pub change: str
+    pub task_id: str
+}
+
+/// One Paperless bulk edit. Only documents listed by ID are ever sent: Paperless would also take
+/// a filter, and an empty filter means every document.
+priv struct BulkEdit {
+    priv label: str
+    priv method: str
+    priv parameters: std.json.Value
+}
+
+pub fn update_documents(args: UpdateDocumentsArgs) -> BulkResult
+    needs { papercut.paperless.Api, std.sys.Clock } fails { papercut.paperless.Error, Invalid }
+{
+    check_ids(args.ids)?
+    // Every name is looked up before the first change, so a typo changes nothing.
+    let edits: Vec<BulkEdit> = []
+    let tags = resolve_tag_edit(args.add_tags, args.remove_tags)?
+    if !tags.is_empty() {
+        let parameters = std.json.object()
+        parameters.push("add_tags", id_list(tags.add))
+        parameters.push("remove_tags", id_list(tags.remove))
+        edits.push(BulkEdit { label: "tags", method: "modify_tags", parameters: parameters.finish() })
+    }
+    if patch_value(.Correspondent, args.correspondent)? is .Some(value) { edits.push(single_edit("correspondent", value)) }
+    if patch_value(.DocumentType, args.document_type)? is .Some(value) { edits.push(single_edit("document_type", value)) }
+    if patch_value(.StoragePath, args.storage_path)? is .Some(value) { edits.push(single_edit("storage_path", value)) }
+    if edits.is_empty() { fail Invalid { message: "nothing to change: give at least one field besides ids" } }
+
+    let result = BulkResult { documents: args.ids.len(), done: [], pending: [] }
+    for edit in edits { run_edit(args.ids, edit, mut result)? }
+    result
+}
+
+priv fn single_edit(field: str, value: std.json.Value) -> BulkEdit {
+    let parameters = std.json.object()
+    parameters.push(field, value)
+    BulkEdit { label: field.replace("_", " "), method: "set_$field", parameters: parameters.finish() }
+}
+
+/// Queues one edit and waits for it, because Paperless answers before the work is done.
+priv fn run_edit(ids: [u64], edit: BulkEdit, mut result: BulkResult)
+    needs { papercut.paperless.Api, std.sys.Clock } fails { papercut.paperless.Error }
+{
+    let body = std.json.object()
+    body.push("documents", id_list(ids))
+    body.push("method", .Str(edit.method.clone()))
+    body.push("parameters", edit.parameters)
+    let call = papercut.paperless.Call.json<std.json.Value>(.Post, "/api/documents/bulk_edit/", body.finish())
+    let queued = papercut.paperless.fetch<papercut.paperless.Queued>(call)?
+    let task = papercut.paperless.wait_for_task(queued.task_id, BULK_PATIENCE_MS)?
+    match task.progress() {
+        .Done => result.done.push(edit.label.clone()),
+        .Pending => result.pending.push(PendingChange { change: edit.label.clone(), task_id: queued.task_id.clone() }),
+        .Failed => {
+            let before = if result.done.is_empty() { "Nothing else was changed." } else { "Already changed: ${std.text.join(result.done, ", ")}." }
+            fail papercut.paperless.Error.Rejected("changing the ${edit.label} failed because ${task.failure()}. $before")
+        },
+    }
+}
+
+/// Checks a list of document IDs that a tool is about to change.
+priv fn check_ids(ids: [u64]) fails { Invalid } {
+    if ids.len() == 0 || ids.len() > MAX_BULK_DOCUMENTS { fail Invalid { message: "ids must hold from 1 to $MAX_BULK_DOCUMENTS document IDs" } }
+    for i in 0..ids.len() {
+        for j in 0..i { if ids[i] == ids[j] { fail Invalid { message: "document ID ${ids[i]} is listed twice" } } }
+    }
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct AddNoteArgs {
+    /// The document's ID.
+    pub id: u64
+    pub text: str
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct NoteList {
+    /// Every note on the document, the new one included.
+    pub notes: Vec<NoteReading>
+}
+
+@derive(std.Json)
+priv struct NewNote {
+    priv note: str
+}
+
+pub fn add_note(args: AddNoteArgs) -> NoteList needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid } {
+    let text = args.text.trim()
+    if text.is_empty() { fail Invalid { message: "text must not be empty" } }
+    let call = papercut.paperless.Call.json<NewNote>(.Post, "${papercut.paperless.document_path(args.id)}notes/", NewNote { note: text })
+    NoteList { notes: note_readings(papercut.paperless.fetch<Vec<papercut.paperless.Note>>(call)?) }
+}

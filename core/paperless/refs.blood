@@ -1,0 +1,126 @@
+namespace papercut.paperless
+
+/// A kind of metadata: something documents refer to by ID and people know by name.
+@derive(Copy, Eq, Show, std.Name, std.Json, std.JsonSchema)
+@std.Json(rename_all: "snake_case")
+pub enum Kind {
+    Tag
+    Correspondent
+    DocumentType
+    StoragePath
+    CustomField
+}
+
+pub fn Kind.path(k: Kind) -> str {
+    match k {
+        .Tag => "/api/tags/",
+        .Correspondent => "/api/correspondents/",
+        .DocumentType => "/api/document_types/",
+        .StoragePath => "/api/storage_paths/",
+        .CustomField => "/api/custom_fields/",
+    }
+}
+
+/// The kind in words, for messages: `document type`.
+pub fn Kind.label(k: Kind) -> str { k.name().replace("_", " ") }
+
+/// How a caller points at a named object: by ID or by name.
+///
+/// In JSON a number is an ID and a string is a name, so a tag called "2024" is never taken for
+/// ID 2024. Names match exactly, ignoring case.
+@derive(Eq, Show)
+pub enum Ref {
+    Id { id: u64 }
+    Name { name: str }
+}
+
+impl std.Json for Ref {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Id(id) => std.Json.to_json<u64>(id, mut out, mut at),
+            .Name(name) => std.Json.to_json<str>(name, mut out, mut at),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at<Self>(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '"' {
+            return .Name(std.Json.from_json_at<str>(bytes, mut at, depth)?)
+        }
+        try { Ref.Id(std.Json.from_json_at<u64>(bytes, mut at, depth)?) } catch {
+            std.json.Bad { at: bad_at, field, found, .. } => fail std.json.Bad { at: bad_at, field, expected: "an ID (number) or a name (string)", found },
+        }
+    }
+
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "an ID (number) or a name (string)", found: .Missing }
+    }
+}
+
+impl std.JsonSchema for Ref {
+    fn json_schema() -> std.json.Value {
+        std.json.Value.parse(r#"{"anyOf":[{"type":"string","minLength":1},{"type":"integer","minimum":1}]}"#) ?? .Null
+    }
+}
+
+/// One page of a Paperless list.
+@derive(std.Json)
+pub struct Page<T> {
+    pub count: u64
+    pub next: Option<str>
+    pub results: Vec<T>
+}
+
+@derive(std.Json)
+priv struct Named {
+    priv id: u64
+    priv name: str
+}
+
+/// The names behind `ids`. An ID the Paperless user may not see has no entry.
+pub fn names_of(kind: Kind, ids: [u64]) -> Map<u64, str> needs { Api } fails { Error } {
+    let names: Map<u64, str> = Map.new()
+    if ids.len() == 0 { return names }
+    let query = Query.new()
+    query.set_ids(.IdIn, ids)
+    query.set_number(.PageSize, ids.len())
+    let page = fetch<Page<Named>>(Call.get(kind.path(), query))?
+    for item in page.results { names.insert(item.id, item.name.clone()) }
+    names
+}
+
+/// The ID behind `target`.
+pub fn resolve(kind: Kind, target: Ref) -> u64 needs { Api } fails { Error } {
+    let wanted = match target {
+        .Id(id) => return id,
+        .Name(name) => name.trim(),
+    }
+    let query = Query.new()
+    query.set(.NameIs, wanted)
+    let page = fetch<Page<Named>>(Call.get(kind.path(), query))?
+    if page.results.is_empty() { fail Error.UnknownName { kind, name: wanted } }
+    if page.results.len() == 1 { return page.results[0].id }
+    // Names are unique per owner and case-sensitive, so several can match. An exact spelling wins.
+    let exact: Vec<u64> = []
+    let all: Vec<u64> = []
+    for item in page.results {
+        all.push(item.id)
+        if item.name == wanted { exact.push(item.id) }
+    }
+    if exact.len() == 1 { return exact[0] }
+    fail Error.AmbiguousName { kind, name: wanted, ids: all }
+}
+
+/// [[resolve]] for a list. The result has no duplicates and keeps the first-seen order.
+pub fn resolve_all(kind: Kind, targets: [Ref]) -> Vec<u64> needs { Api } fails { Error } {
+    let ids: Vec<u64> = []
+    for target in targets {
+        let id = resolve(kind, target)?
+        if !ids.contains(id) { ids.push(id) }
+    }
+    ids
+}

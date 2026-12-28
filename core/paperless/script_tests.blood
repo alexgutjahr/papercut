@@ -1,0 +1,111 @@
+/// A Paperless that answers from a script, for tests.
+namespace papercut.paperless
+
+/// One request a test expects, and the reply it gets.
+struct Step {
+    method: Method
+    /// Path and query, exactly as sent.
+    target: str
+    /// The exact JSON body, or `None` not to check the body.
+    sends: Option<str>
+    reply: Reply
+}
+
+fn on(method: Method, target: str, status: u16, body: str) -> Step {
+    Step {
+        method,
+        target: target.clone(),
+        sends: .None,
+        reply: Reply { status, content_type: "application/json", version: "3.6.3", body: std.bytes.of_str(body) },
+    }
+}
+
+fn on_get(target: str, body: str) -> Step { on(.Get, target, 200, body) }
+
+/// Expects `sends` as the request's JSON body.
+fn Step.sending(move s: Step, sends: str) -> Step {
+    let Step { method, target, sends: _, reply } = move s
+    Step { method, target, sends: .Some(sends.clone()), reply }
+}
+
+fn Step.typed(move s: Step, content_type: str, disposition: str) -> Step {
+    let Step { method, target, sends, reply } = move s
+    Step { method, target, sends, reply: Reply { content_type: content_type.clone(), disposition: disposition.clone(), ..reply } }
+}
+
+priv struct ScriptState {
+    priv steps: Vec<Step>
+    priv next: u64
+    priv last_form: str
+}
+
+priv fn new_state(move steps: Vec<Step>) -> std.sync.Shared<std.sync.Mutex<ScriptState>> {
+    std.sync.Shared.new_mutex<ScriptState>(ScriptState { steps, next: 0, last_form: "" })
+}
+
+/// What a test can ask about its script.
+shareable service ScriptControl {
+    /// How many expected requests never came.
+    fn unused() -> u64;
+    /// The bytes of the last form sent, as text.
+    fn last_form() -> str;
+}
+
+/// Answers `steps` strictly in order. A request that differs in method, path, query or body is
+/// reported as [[Unreachable]] with both versions, which no test mistakes for success.
+layer Api.Script(move steps: Vec<Step>): Api, ScriptControl {
+    let state: std.sync.Shared<std.sync.Mutex<ScriptState>> = new_state(move steps)
+
+    fn send(call: Call) -> Reply fails { Unreachable, TooLarge } {
+        let answer = std.sync.Shared.with_mutex<ScriptState, Result<Reply, str>>(state, |mut s: ScriptState| -> Result<Reply, str> { advance(mut s, call) })
+        match move answer {
+            .Ok(reply) => reply,
+            .Err(reason) => fail Unreachable { reason },
+        }
+    }
+    fn unused() -> u64 {
+        std.sync.Shared.with_mutex<ScriptState, u64>(state, |mut s: ScriptState| -> u64 { s.steps.len() - s.next })
+    }
+    fn last_form() -> str {
+        std.sync.Shared.with_mutex<ScriptState, str>(state, |mut s: ScriptState| -> str { s.last_form.clone() })
+    }
+}
+
+priv fn verb(method: Method) -> str {
+    match method {
+        .Get => "GET",
+        .Post => "POST",
+        .Patch => "PATCH",
+        .Delete => "DELETE",
+    }
+}
+
+priv fn advance(mut s: ScriptState, call: Call) -> Result<Reply, str> {
+    let target = if call.query.is_empty() { call.path.clone() } else { "${call.path}?${call.query}" }
+    let got = "${verb(call.method)} $target"
+    if s.next >= s.steps.len() { return .Err("SCRIPT: no request was expected, got $got") }
+    let want = "${verb(s.steps[s.next].method)} ${s.steps[s.next].target}"
+    if got != want { return .Err("SCRIPT: expected $want, got $got") }
+    if s.steps[s.next].sends is .Some(expected) {
+        let sent = match call.body {
+            .Json(text) => text.clone(),
+            _ => "no JSON",
+        }
+        if sent != expected { return .Err("SCRIPT: expected the body $expected, got $sent") }
+    }
+    if call.body is .Form(form) { s.last_form = std.text.from_utf8_lossy(form.bytes) }
+    let reply = s.steps[s.next].reply.clone()
+    s.next += 1
+    .Ok(reply)
+}
+
+test "a script refuses anything it does not expect" {
+    provide { Api.Script([on_get("/api/tags/", "[]")]) } {
+        let .Err(problem) = try request(Call { path: "/api/other/" }) else { assert false; return }
+        assert problem == Error.Unreachable("SCRIPT: expected GET /api/tags/, got GET /api/other/")
+        assert ScriptControl.unused() == 1
+        request(Call { path: "/api/tags/" })?
+        assert ScriptControl.unused() == 0
+        assert (try request(Call { path: "/api/tags/" })) is .Err(_)
+    }
+}

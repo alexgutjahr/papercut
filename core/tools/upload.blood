@@ -1,0 +1,66 @@
+namespace papercut.tools
+
+pub const MAX_UPLOAD_WAIT_S: u64 = 120
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct UploadArgs {
+    /// File name with extension, such as invoice.pdf. Paperless derives the title from it unless title is given.
+    pub filename: str
+    /// The file's bytes in standard base64. Give either this or text.
+    pub content_base64: Option<str>
+    /// Plain text to store as a document. Give either this or content_base64.
+    pub text: Option<str>
+    pub title: Option<str>
+    /// The date on the document itself, YYYY-MM-DD. Paperless looks for one in the text otherwise.
+    pub created: Option<str>
+    pub correspondent: Option<papercut.paperless.Ref>
+    pub document_type: Option<papercut.paperless.Ref>
+    pub storage_path: Option<papercut.paperless.Ref>
+    pub tags: Vec<papercut.paperless.Ref> = []
+    pub archive_serial_number: Option<u64>
+    /// How long to wait for Paperless to process the file, from 0 to 120 seconds.
+    pub wait_seconds: u64 = 30
+}
+
+pub fn upload_document(args: UploadArgs, context: Context) -> TaskReport
+    needs { papercut.paperless.Api, std.sys.Clock } fails { papercut.paperless.Error, Invalid }
+{
+    if args.wait_seconds > MAX_UPLOAD_WAIT_S { fail Invalid { message: "wait_seconds must be from 0 to $MAX_UPLOAD_WAIT_S" } }
+    let filename = args.filename.trim()
+    check_filename(filename)?
+    let content = upload_content(args)?
+    if content.is_empty() { fail Invalid { message: "the file is empty" } }
+    if content.len() > context.max_file_bytes { fail papercut.paperless.Error.TooLarge(context.max_file_bytes) }
+
+    let form = papercut.paperless.Form.builder(content)
+    form.file("document", filename, content)
+    if args.title is .Some(title) { form.text("title", title) }
+    if args.created is .Some(date) { form.text("created", date) }
+    if args.correspondent is .Some(target) { form.text("correspondent", "${papercut.paperless.resolve(.Correspondent, target)?}") }
+    if args.document_type is .Some(target) { form.text("document_type", "${papercut.paperless.resolve(.DocumentType, target)?}") }
+    if args.storage_path is .Some(target) { form.text("storage_path", "${papercut.paperless.resolve(.StoragePath, target)?}") }
+    for id in papercut.paperless.resolve_all(.Tag, args.tags)? { form.text("tags", "$id") }
+    if args.archive_serial_number is .Some(number) { form.text("archive_serial_number", "$number") }
+
+    let call = papercut.paperless.Call { method: .Post, path: "/api/documents/post_document/", body: .Form(form.finish()) }
+    let task_id = papercut.paperless.fetch<str>(call)?
+    task_report(papercut.paperless.wait_for_task(task_id, args.wait_seconds * 1_000)?)
+}
+
+/// Paperless picks its parser by extension and content, and the name ends up in a header.
+priv fn check_filename(name: str) fails { Invalid } {
+    if name.is_empty() || name.len() > 200 { fail Invalid { message: "filename must have from 1 to 200 bytes" } }
+    if name.contains("/") || name.contains("\\") { fail Invalid { message: "filename must not contain a path" } }
+    for i in 0..name.len() { if name.byte(i) < ' ' { fail Invalid { message: "filename must not contain control characters" } } }
+}
+
+priv fn upload_content(args: UploadArgs) -> Vec<u8> fails { Invalid } {
+    match (args.content_base64, args.text) {
+        (.Some(encoded), .None) => {
+            std.enc.base64_decode_vec(encoded.trim(), .Standard) ?? fail Invalid { message: "content_base64 is not valid standard base64" }
+        },
+        (.None, .Some(text)) => std.bytes.of_str(text),
+        _ => fail Invalid { message: "give exactly one of content_base64 and text" },
+    }
+}

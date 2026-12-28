@@ -1,0 +1,60 @@
+# A throwaway Paperless with papercut in front of it. `e2e/run` starts and removes all of it.
+name: papercut-e2e
+
+services:
+  broker:
+    image: valkey/valkey:9-alpine@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c
+
+  paperless:
+    image: ghcr.io/paperless-ngx/paperless-ngx:3.6.3@sha256:51992fd0d2b070a52c55b389025ee13d80991f05828f3c07b360e15d6a58b517
+    depends_on: [broker]
+    environment:
+      PAPERLESS_REDIS: redis://broker:6379
+      PAPERLESS_SECRET_KEY: only-for-this-throwaway-instance
+      PAPERLESS_ADMIN_USER: admin
+      PAPERLESS_ADMIN_PASSWORD: admin
+      PAPERLESS_OCR_LANGUAGE: eng
+      PAPERLESS_TASK_WORKERS: 2
+
+  papercut:
+    build: ..
+    image: papercut:dev
+    environment: &papercut
+      PAPERLESS_URL: http://paperless:8000
+      PAPERLESS_PUBLIC_URL: https://docs.example.com
+      PAPERLESS_TOKEN: ${PAPERLESS_TOKEN:-}
+      PAPERCUT_TOKEN: end-to-end-client-token
+      PAPERCUT_ACCESS: delete
+      PAPERCUT_MAX_FILE_MB: 1
+    # As the README recommends.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # The conformance suite cannot send a token.
+  papercut-anonymous:
+    image: papercut:dev
+    environment:
+      <<: *papercut
+      PAPERCUT_TOKEN: ""
+      PAPERCUT_ALLOW_ANONYMOUS: "true"
+      PAPERCUT_ACCESS: read
+
+  tests:
+    build:
+      context: ..
+      target: toolchain
+    environment:
+      PAPERLESS_TOKEN: ${PAPERLESS_TOKEN:-}
+      PAPERCUT_TOKEN: end-to-end-client-token
+    volumes: ["..:/repo:ro"]
+    working_dir: /repo
+    command: e2e/tests
+    profiles: [tests]
+
+  conformance:
+    build: conformance
+    # The suite only tests the protection against DNS rebinding on localhost.
+    network_mode: service:papercut-anonymous
+    volumes: ["./conformance/expected-failures.yaml:/expected-failures.yaml:ro"]
+    profiles: [tests]

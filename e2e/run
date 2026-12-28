@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Starts a real Paperless with papercut in front of it, runs all end-to-end tests, and removes
+# everything again.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+# Removes only what compose.yaml describes, including the volumes with the test documents.
+# shellcheck disable=SC2329 # The trap calls it.
+finish() {
+    local status=$?
+    if ((status)); then docker compose logs --no-color --tail 40 papercut papercut-anonymous paperless; fi
+    docker compose --profile tests down --volumes --timeout 2 >/dev/null 2>&1
+    exit "$status"
+}
+trap finish EXIT
+
+echo 'Starting Paperless and building the images ...'
+docker compose --progress quiet up --detach paperless
+docker compose --progress quiet --profile tests build --quiet
+docker compose --progress quiet up --detach --wait paperless
+PAPERLESS_TOKEN=$(docker compose exec -T paperless python3 manage.py drf_create_token admin | grep -oE '[0-9a-f]{40}')
+export PAPERLESS_TOKEN
+docker compose --progress quiet up --detach --wait papercut papercut-anonymous
+
+failed=0
+docker compose --progress quiet run --rm --no-deps -T tests || failed=1
+for version in 2025-11-25 2026-07-28; do
+    if output=$(docker compose --progress quiet run --rm --no-deps -T conformance server --url http://localhost:8080/mcp \
+        --suite all --spec-version "$version" --expected-failures /expected-failures.yaml 2>&1); then
+        echo "ok    MCP conformance $version"
+    else
+        echo "FAIL  MCP conformance $version"
+        echo "$output"
+        failed=1
+    fi
+done
+exit "$failed"

@@ -1,0 +1,56 @@
+namespace papercut.paperless
+
+priv fn failure(status: u16, content_type: str, body: str) -> Error {
+    Error.from_reply(Reply { status, content_type: content_type.clone(), body: std.bytes.of_str(body) })
+}
+
+test "each status becomes the error an operator or agent can act on" {
+    let json = "application/json"
+    assert failure(401, json, r#"{"detail":"Invalid token."}"#) == .TokenRefused
+    assert failure(403, json, r#"{"detail":"Insufficient permissions"}"#) == Error.Forbidden("Insufficient permissions")
+    assert failure(404, json, r#"{"detail":"No Document matches the given query."}"#) == Error.NotFound("No Document matches the given query.")
+    assert failure(406, json, r#"{"detail":"Invalid version in \"Accept\" header."}"#) == .VersionRefused
+    assert failure(409, json, "{}") == Error.Rejected("no reason was given")
+    assert failure(302, "", "") == Error.Redirected(302)
+    assert failure(502, "text/html", "<html>Bad gateway</html>") == Error.Failing(502)
+}
+
+test "Django's HTML page for an untrusted host is told apart from a rejected request" {
+    assert failure(400, "text/html; charset=utf-8", "<h1>Bad Request (400)</h1>") == .HostRefused
+    assert failure(400, "application/json", r#"{"title":["Too long."]}"#) == Error.Rejected("title: Too long.")
+}
+
+test "every error shape Paperless uses is readable" {
+    let cases: [(str, str)] = [
+        (r#"{"detail":"Invalid page."}"#, "Invalid page."),
+        (r#"{"error":"Object violates owner / name unique constraint"}"#, "Object violates owner / name unique constraint"),
+        (r#"{"correspondent":["Invalid pk \"999\" - object does not exist."]}"#, "correspondent: Invalid pk \"999\" - object does not exist."),
+        (r#"{"custom_field_query":{"0":["'nope' is not a valid custom field."]}}"#, "custom_field_query.0: 'nope' is not a valid custom field."),
+        (r#"{"title":["A.","B."],"created":["C."]}"#, "title: A.; title: B.; created: C."),
+        (r#"["Unknown method"]"#, "Unknown method"),
+        ("Error setting custom field", "Error setting custom field"),
+    ]
+    for (body, expected) in cases { assert explain(std.bytes.of_str(body)) == Option.Some(expected.clone()) }
+}
+
+test "what is not an explanation is not presented as one" {
+    for body in ["", "  ", "<html>no</html>", "{}", r#"{"id":1,"title":"a document"}"#] {
+        assert explain(std.bytes.of_str(body)) is .None
+    }
+}
+
+test "long explanations are cut between characters" {
+    assert clip("short", 10) == "short"
+    assert clip("aäaä", 2) == "a..."
+    assert clip("aäaä", 3) == "aä..."
+    let .Some(text) = explain(std.bytes.of_str("ä".repeat(1000))) else { assert false; return }
+    assert text.len() == 603
+}
+
+test "messages say who has to do something" {
+    assert Error.TokenRefused.message().contains("PAPERLESS_TOKEN")
+    assert Error.HostRefused.message().contains("PAPERLESS_ALLOWED_HOSTS")
+    assert Error.TooLarge(20_971_520).message().contains("20 MB")
+    assert Error.AmbiguousName { kind: .DocumentType, name: "Bill", ids: [4, 9] }.message()
+        == "More than one document type is named \"Bill\". Use one of these IDs instead: 4,9."
+}

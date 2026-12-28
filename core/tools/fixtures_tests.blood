@@ -1,0 +1,58 @@
+/// Replies recorded from Paperless-ngx 3.6.3, shortened, and helpers to use them.
+namespace papercut.tools
+
+const DOCUMENT: str = r#"{"id":1,"correspondent":4,"document_type":null,"storage_path":null,"title":"Invoice","content":"Invoice 2026-001\nAcme GmbH","tags":[1,2],"created":"2026-12-28","created_date":"2026-12-28","modified":"2026-12-28T10:42:45.294368Z","added":"2026-12-28T10:42:02.763996Z","deleted_at":null,"archive_serial_number":null,"original_file_name":"invoice.txt","archived_file_name":null,"duplicate_documents":[],"owner":2,"user_can_change":true,"is_shared_by_requester":false,"notes":[{"id":1,"note":"checked","format":"plain","created":"2026-12-28T10:42:45.224829Z","user":{"id":2,"username":"admin","first_name":"","last_name":""}}],"custom_fields":[{"value":"drF92d9uXSN9IXg8","field":2},{"value":"EUR119.00","field":1}],"page_count":null,"mime_type":"text/plain","root_document":null,"versions":[]}"#
+const TAGS: str = r#"{"count":2,"next":null,"previous":null,"results":[{"id":1,"slug":"finance","name":"finance","document_count":3,"parent":null,"children":[],"is_inbox_tag":true},{"id":2,"slug":"tax","name":"tax","document_count":2,"parent":1,"children":[],"is_inbox_tag":false}]}"#
+const CORRESPONDENTS: str = r#"{"count":1,"next":null,"previous":null,"results":[{"id":4,"slug":"acme","name":"Acme","document_count":1}]}"#
+const FIELDS: str = r#"{"count":2,"next":null,"previous":null,"results":[{"id":1,"name":"amount","data_type":"monetary","extra_data":null,"document_count":1},{"id":2,"name":"state","data_type":"select","extra_data":{"select_options":[{"label":"open","id":"drF92d9uXSN9IXg8"},{"label":"paid","id":"UyIuND17EKlWZz8p"}]},"document_count":1}]}"#
+const NOTHING: str = r#"{"count":0,"next":null,"previous":null,"results":[]}"#
+
+/// The part of a document list request that keeps the text of every hit out of the reply.
+const LISTED: str = "fields=id%2Ctitle%2Ccreated%2Cadded%2Ccorrespondent%2Cdocument_type%2Cstorage_path%2Ctags%2Carchive_serial_number%2Cpage_count"
+
+fn everything_allowed() -> Context {
+    Context { access: .Delete, public_url: "https://docs.example.com", max_file_bytes: 1_048_576 }
+}
+
+/// A list reply with one entry, as a lookup by name gets it.
+fn found(id: u64, name: str) -> str { "{\"count\":1,\"next\":null,\"results\":[{\"id\":$id,\"name\":\"$name\"}]}" }
+
+fn task(id: str, status: str, result: str) -> str {
+    "{\"count\":1,\"next\":null,\"results\":[{\"task_id\":\"$id\",\"status\":\"$status\",\"result_data\":$result}]}"
+}
+
+/// The requests that turn [[DOCUMENT]]'s IDs into names.
+fn naming_requests() -> Vec<papercut.paperless.Step> {
+    [
+        papercut.paperless.on_get("/api/tags/?id__in=1%2C2&page_size=2", TAGS),
+        papercut.paperless.on_get("/api/correspondents/?id__in=4&page_size=1", CORRESPONDENTS),
+        papercut.paperless.on_get("/api/custom_fields/?page_size=1000", FIELDS),
+    ]
+}
+
+/// `first`, then the requests of [[naming_requests]].
+fn then_naming(move first: Vec<papercut.paperless.Step>) -> Vec<papercut.paperless.Step> {
+    for step in move naming_requests() { first.push(step) }
+    first
+}
+
+/// Runs a tool the way an agent does, with JSON in and out. Errors come back as `error: ..`.
+fn use_tool(name: str, arguments: str) -> str needs { papercut.paperless.Api, std.sys.Clock } {
+    use_tool_in(everything_allowed(), name, arguments)
+}
+
+fn use_tool_in(context: Context, name: str, arguments: str) -> str needs { papercut.paperless.Api, std.sys.Clock } {
+    let result = call(name, arguments, context)
+    let text = ""
+    for part in result.content {
+        if !text.is_empty() { text.push(" | ") }
+        text.push(match part {
+            .Text(t) => t.clone(),
+            .Image { data_base64, mime_type } => "image $mime_type $data_base64",
+            .Resource(.Text { uri, mime_type, text: body }) => "text $uri ${mime_type ?? "-"} $body",
+            .Resource(.Blob { uri, mime_type, blob_base64 }) => "blob $uri ${mime_type ?? "-"} $blob_base64",
+            _ => "?",
+        })
+    }
+    if result.status is .Error { "error: $text" } else { text }
+}

@@ -1,0 +1,25 @@
+namespace papercut.reference
+
+test "the reference covers every tool, argument and result" {
+    let text = render()
+    for t in papercut.tools.ALL {
+        assert text.contains("\n## ${t.name()}\n")
+        assert text.contains(t.spec().example)
+        assert text.contains("| [`${t.name()}`](#${t.name()}) | ${t.spec().access.name()} |")
+    }
+}
+
+test "types and defaults are written out for people" {
+    let text = render()
+    assert text.contains("| `tags` | list of string or integer | no |  | Only documents that carry all of these tags. |")
+    assert text.contains("| `limit` | integer | no | `20` | Documents per page, from 1 to 100. |")
+    assert text.contains("| `id` | integer | yes |  | The document's ID. |")
+    assert text.contains("one of `relevance`, `created_newest`, `created_oldest`, `added_newest`, `added_oldest`, `title`")
+    assert text.contains("Each entry of `documents`:")
+    assert text.contains("| `trashed` | list of integer | yes |  |")
+    assert text.contains("This tool takes no arguments.")
+}
+
+test "a cell cannot break its table" {
+    assert cell("a | b\nc") == "a \\| b c"
+}

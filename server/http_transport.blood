@@ -1,0 +1,61 @@
+namespace papercut_server
+
+priv const ROUTE_MCP: u32 = 1
+priv const ROUTE_HEALTH: u32 = 2
+/// Where the health check asks. It only says that the server runs: restarting papercut would not
+/// bring back a Paperless that is down.
+const HEALTH_PATH: str = "/healthz"
+
+/// Routes requests. [[papercut.gateway.Gate]] sees each one before its body is read, so strangers
+/// cannot make the server buffer anything.
+layer Exchange.Front(gate: papercut.gateway.Gate): http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(.Post, papercut.gateway.ENDPOINT, ROUTE_MCP, http.BodyPlan.Worker {})?
+        b.add_with_plan(.Get, HEALTH_PATH, ROUTE_HEALTH, http.BodyPlan.Discard)?
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if meta.route_id != ROUTE_MCP { return .Proceed }
+        match gate.check(headers_of(req)) {
+            .Some(refusal) => .Reply(to_response(refusal)),
+            .None => .Proceed,
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == ROUTE_HEALTH { return .Reply(http.Response.text(200, "ok\n")) }
+        // GET on the endpoint would open a stream for server-initiated messages. There are none, and
+        // the specification asks for 405 then.
+        if meta.match_status == 405 {
+            let is_health = std.text.from_utf8_lossy(req.path()) == HEALTH_PATH
+            return .Reply(http.Response.wrong_method(if is_health { "GET, HEAD" } else { "POST" }))
+        }
+        .Reply(http.Response.status(meta.match_status))
+    }
+}
+
+/// Answers messages on worker threads, because a tool call waits for Paperless.
+layer WorkerHandler.Mcp(server: papercut.gateway.Server): http.WorkerHandler
+    needs { papercut.paperless.Api, std.sys.Clock, std.Log }
+{
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(to_response(server.answer(headers_of(req), req.body_bytes())))
+    }
+}
+
+priv fn headers_of(req: http.Request) -> papercut.gateway.Headers {
+    papercut.gateway.Headers {
+        authorization: req.header("Authorization"),
+        origin: req.header("Origin"),
+        content_type: req.header("Content-Type"),
+        protocol_version: req.header("MCP-Protocol-Version"),
+        method: req.header("Mcp-Method"),
+        name: req.header("Mcp-Name"),
+    }
+}
+
+priv fn to_response(answer: papercut.gateway.Answer) -> http.Response {
+    if answer.body.is_empty() { return http.Response.empty(answer.status) }
+    let response = http.Response.text(answer.status, answer.body.clone()).with_content_type("application/json")
+    if answer.status == 401 { response.with_header("WWW-Authenticate", "Bearer") } else { response }
+}

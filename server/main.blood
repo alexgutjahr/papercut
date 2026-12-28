@@ -1,0 +1,221 @@
+/// The papercut program: reads settings, opens connections and hands messages to `papercut`.
+namespace papercut_server
+
+pub const VERSION: str = "0.1.0"
+
+priv const USAGE: str = r#"papercut gives AI agents access to Paperless-ngx over the Model Context Protocol.
+
+Usage: papercut [command]
+
+Commands:
+    serve        Serve MCP over HTTP (default)
+    stdio        Serve MCP over standard input and output
+    healthcheck  Succeed if the HTTP server on this machine is running
+    tool-docs    Print the tool reference as Markdown
+    version      Print the version
+
+Settings come from environment variables; see the README."#
+
+/// The exit code for a mistake in the settings or the command line, as opposed to a failure.
+priv const EXIT_USAGE: u8 = 2
+
+/// What the program uses of the machine it runs on.
+layer World = {
+    std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live,
+    std.sys.Signals.Live, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.TlsRoots.Live,
+}
+
+pub fn main() -> u8 needs { World } {
+    let args = std.os.args()
+    let command = if args.is_empty() { "serve" } else { args[0].clone() }
+    if args.len() > 1 { return usage_error("too many arguments") }
+    match command {
+        "serve" => provide { std.tasks.PoolTasks } { serve() },
+        "stdio" => serve_stdio(),
+        "healthcheck" => healthcheck(),
+        "tool-docs" => print(papercut.reference.render()),
+        "version" => print("papercut $VERSION\n"),
+        "help" | "--help" | "-h" => print("$USAGE\n"),
+        _ => usage_error("unknown command \"$command\""),
+    }
+}
+
+priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(text)?; 0 } catch { std.sys.IoError { .. } => 1 }
+}
+
+priv fn usage_error(problem: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("papercut: $problem\n\n$USAGE")
+    EXIT_USAGE
+}
+
+/// The settings, or the exit code after saying what is wrong with them.
+priv fn load_config(transport: papercut.Transport) -> Result<papercut.Config, u8> needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try papercut.Config.from_env(transport) {
+        .Ok(config) => .Ok(config),
+        .Err(problem) => {
+            std.sys.Stdio.eprintln("papercut: ${problem.message()}")
+            .Err(EXIT_USAGE)
+        },
+    }
+}
+
+priv fn serve() -> u8 needs { World, std.tasks.Tasks } {
+    let config = match load_config(.Http) {
+        .Ok(c) => c,
+        .Err(code) => return code,
+    }
+    provide { std.Log.Null, log.Stderr(log.Stderr.Config {}), http.DnsLookup } {
+        try {
+            let server = papercut.gateway.Server.new(config, VERSION)?
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+            let pool = http.WorkerPool.new(worker_config(config))?
+            defer pool.release()
+            let (listener, handle) = http.BoundServer.bind(listen_config(config))?
+            defer handle.release()
+            announce(config)
+            run_http(move listener, pool, signals, server, config)
+        } catch {
+            http.WorkerLimitExceeded { requested, limit } => {
+                std.Log.error("PAPERCUT_WORKERS is $requested, but this machine allows at most $limit")
+                EXIT_USAGE
+            },
+            std.sys.IoError { kind, .. } => {
+                std.Log.error("cannot listen on port ${config.port}: ${kind.message()}")
+                1
+            },
+            mcp.Error { message, .. } => {
+                std.Log.error("the tool catalog is invalid: $message")
+                1
+            },
+        }
+    }
+}
+
+priv fn listen_config(config: papercut.Config) -> http.ServerConfig {
+    http.ServerConfig {
+        addr: http.ANY_ADDR,
+        port: config.port,
+        config: http.Config { max_body: papercut.gateway.max_message_bytes(config) },
+    }
+}
+
+/// Requests beyond the busy workers wait in line, up to twice as many; more are told to retry.
+priv fn worker_config(config: papercut.Config) -> http.WorkerConfig {
+    http.WorkerConfig {
+        offload: http.OffloadOptions { max_in_flight: config.workers * 3 },
+        workers: config.workers,
+        // Escaping can double the size of a text file.
+        max_response_bytes: papercut.gateway.max_message_bytes(config) * 2,
+    }
+}
+
+/// Says what this server allows, so that a too generous setting shows up in the log.
+priv fn announce(config: papercut.Config) needs { std.Log } {
+    std.Log.info("listening", [
+        .Str("version", VERSION),
+        .Uint("port", config.port.to_u64()),
+        .Str("access", config.access.name()),
+        .Str("paperless", config.paperless_url),
+    ])
+    if config.client_auth is .Anonymous { std.Log.warn("anyone who can reach this port can use the tools, because PAPERCUT_ALLOW_ANONYMOUS is set") }
+    warn_about_tls(config)
+}
+
+priv fn warn_about_tls(config: papercut.Config) needs { std.Log } {
+    if config.paperless_url.starts_with("https://") {
+        std.Log.warn("PAPERLESS_URL uses https, and the TLS code in Blood has not been audited; a private network with http is the safer choice")
+    }
+}
+
+/// Paperless as the tools reach it. It usually runs in the same private network, without TLS.
+priv fn client_config() -> http.ClientFetchConfig { http.ClientFetchConfig { allow_http: true, allow_private_ips: true } }
+
+/// Serves until a signal asks to stop, then finishes the requests in progress.
+priv fn run_http(
+    move listener: http.BoundServer,
+    pool: http.WorkerPool,
+    signals: std.sys.SignalWatcher,
+    server: papercut.gateway.Server,
+    config: papercut.Config,
+) -> u8
+    needs {
+        http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals,
+        std.tasks.Tasks, std.Log,
+    }
+{
+    let gate = papercut.gateway.Gate { auth: config.client_auth.clone(), allowed_origins: config.allowed_origins.clone() }
+    provide {
+        http.SseHub.None,
+        http.ClientFetch(client_config()),
+        Api.Http(config.paperless_url, config.paperless_token, config.max_file_bytes),
+        WorkerHandler.Mcp(server),
+    } {
+        scope {
+            let probe = fork { check_paperless(server) }
+            let workers = fork { pool.run() }
+            defer pool.close()
+            let code: u8 = provide { http.WorkerLane.FromPool(pool), Exchange.Front(gate), http.Ticker.None, http.PipeLane.None } {
+                try { listener.run_on_signals(signals)?; 0 } catch {
+                    std.sys.IoError { kind, .. } => { std.Log.error("the server stopped: ${kind.message()}"); 1 },
+                    conflict => { std.Log.error("the routes are invalid: $conflict"); 1 },
+                }
+            }
+            pool.close()
+            workers.join_ok()
+            probe.join_ok()
+            code
+        }
+    }
+}
+
+/// Tries the connection once, because a wrong token is easier to spot in the log than in an agent's
+/// answers. Nothing depends on the outcome: every tool call connects on its own.
+priv fn check_paperless(server: papercut.gateway.Server) needs { papercut.paperless.Api, std.Log } {
+    match try server.probe() {
+        .Ok(version) => std.Log.info("Paperless answers", [.Str("version", version)]),
+        .Err(problem) => std.Log.warn(problem.message()),
+    }
+}
+
+/// Serves one client over standard input and output. Logs go to standard error.
+priv fn serve_stdio() -> u8 needs { World } {
+    let config = match load_config(.Stdio) {
+        .Ok(c) => c,
+        .Err(code) => return code,
+    }
+    provide {
+        std.Log.Null,
+        log.Stderr(log.Stderr.Config {}),
+        http.DnsLookup,
+        http.ClientFetch(client_config()),
+        Api.Http(config.paperless_url, config.paperless_token, config.max_file_bytes),
+    } {
+        warn_about_tls(config)
+        try {
+            let server = papercut.gateway.Server.new(config, VERSION)?
+            let session = server.open_session()?
+            let runner = mcp.stdio.Runner.new()
+            while runner.next(mut session)? is .Some(event) { server.handle(move event, mut session) }
+            0
+        } catch {
+            mcp.Error { message, .. } => { std.Log.error("the tool catalog is invalid: $message"); 1 },
+            mcp.stdio.Error { message, .. } => { std.Log.error("standard input or output failed: $message"); 1 },
+        }
+    }
+}
+
+/// For container health checks: the image has no shell or curl.
+priv fn healthcheck() -> u8 needs { World } {
+    let port = papercut.port_from_env() catch {
+        problem => { std.sys.Stdio.eprintln("papercut: ${problem.message()}"); return EXIT_USAGE },
+    }
+    provide { http.DnsLookup, http.ClientFetch(client_config()) } {
+        let request = http.ClientRequest.get("http://127.0.0.1:$port$HEALTH_PATH")
+        match try http.Client.execute(request) {
+            .Ok(response) => if response.is_ok() { 0 } else { 1 },
+            .Err(problem) => { std.sys.Stdio.eprintln("papercut: ${problem.describe()}"); 1 },
+        }
+    }
+}

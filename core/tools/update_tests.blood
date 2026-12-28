@@ -1,0 +1,175 @@
+namespace papercut.tools
+
+test "changing one custom field keeps the others" {
+    // Paperless replaces the whole set, so the request has to repeat what it does not change.
+    let body = r#"{"custom_fields":[{"field":1,"value":"EUR119.00"},{"field":2,"value":"UyIuND17EKlWZz8p"}]}"#
+    let steps: Vec<papercut.paperless.Step> = [
+        papercut.paperless.on_get("/api/custom_fields/?page_size=1000", FIELDS),
+        papercut.paperless.on_get("/api/documents/1/", DOCUMENT),
+        papercut.paperless.on(.Patch, "/api/documents/1/", 200, DOCUMENT).sending(body),
+    ]
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script(then_naming(move steps)) } {
+        assert use_tool("update_document", r#"{"id":1,"set_custom_fields":[{"field":"State","value":"Paid"}]}"#).starts_with(r#"{"id":1,"#)
+        assert papercut.paperless.ScriptControl.unused() == 0
+    }
+}
+
+test "removing a custom field keeps the others" {
+    let steps: Vec<papercut.paperless.Step> = [
+        papercut.paperless.on_get("/api/custom_fields/?page_size=1000", FIELDS),
+        papercut.paperless.on_get("/api/documents/1/", DOCUMENT),
+        papercut.paperless.on(.Patch, "/api/documents/1/", 200, DOCUMENT).sending(r#"{"custom_fields":[{"field":1,"value":"EUR119.00"}]}"#),
+    ]
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script(then_naming(move steps)) } {
+        assert use_tool("update_document", r#"{"id":1,"remove_custom_fields":["state"]}"#).starts_with(r#"{"id":1,"#)
+    }
+}
+
+test "tags are added to and removed from what is there" {
+    let steps: Vec<papercut.paperless.Step> = [
+        papercut.paperless.on_get("/api/tags/?name__iexact=tax", found(2, "tax")),
+        papercut.paperless.on_get("/api/documents/1/", DOCUMENT),
+        papercut.paperless.on(.Patch, "/api/documents/1/", 200, DOCUMENT).sending(r#"{"tags":[1,9]}"#),
+    ]
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script(then_naming(move steps)) } {
+        assert use_tool("update_document", r#"{"id":1,"add_tags":[9,1],"remove_tags":["tax"]}"#).starts_with(r#"{"id":1,"#)
+    }
+}
+
+test "null clears a value and leaving it out does not" {
+    let body = r#"{"title":"New","created":"2026-01-02","correspondent":null,"document_type":7,"archive_serial_number":null}"#
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script(then_naming([papercut.paperless.on(.Patch, "/api/documents/1/", 200, DOCUMENT).sending(body)])) } {
+        let arguments = r#"{"id":1,"title":"New","created":"2026-01-02","correspondent":null,"document_type":7,"archive_serial_number":null}"#
+        assert use_tool("update_document", arguments).starts_with(r#"{"id":1,"#)
+        assert papercut.paperless.ScriptControl.unused() == 0
+    }
+}
+
+test "an update without changes is a mistake worth reporting" {
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
+        assert use_tool("update_document", r#"{"id":1}"#) == "error: Invalid arguments: nothing to change: give at least one field besides id."
+        assert use_tool("update_documents", r#"{"ids":[1]}"#) == "error: Invalid arguments: nothing to change: give at least one field besides ids."
+    }
+}
+
+test "contradictory edits are refused before anything changes" {
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([papercut.paperless.on_get("/api/custom_fields/?page_size=1000", FIELDS)]) } {
+        assert use_tool("update_document", r#"{"id":1,"add_tags":[3],"remove_tags":[3]}"#)
+            == "error: Invalid arguments: the tag with ID 3 is in both add_tags and remove_tags."
+        assert use_tool("update_document", r#"{"id":1,"set_custom_fields":[{"field":1,"value":"EUR1.00"}],"remove_custom_fields":["amount"]}"#)
+            == "error: Invalid arguments: custom field \"amount\" is given more than once."
+    }
+}
+
+test "select fields accept only their choices" {
+    let fields = papercut.paperless.on_get("/api/custom_fields/?page_size=1000", FIELDS)
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([fields.clone(), fields.clone(), fields]) } {
+        assert use_tool("update_document", r#"{"id":1,"set_custom_fields":[{"field":"state","value":"lost"}]}"#)
+            == "error: Invalid arguments: custom field \"state\" has no choice \"lost\"; choose from: open, paid."
+        assert use_tool("update_document", r#"{"id":1,"set_custom_fields":[{"field":"state","value":3}]}"#)
+            == "error: Invalid arguments: custom field \"state\" needs the label of one of its choices."
+        assert use_tool("update_document", r#"{"id":1,"set_custom_fields":[{"field":"colour","value":"red"}]}"#)
+            == "error: There is no custom field named \"colour\". Look up the existing names first, or use an ID."
+    }
+}
+
+test "an edit never invents, repeats or loses what it does not name" {
+    verify.property(seed: 11, trials: 300) { mut t =>
+        let current: Vec<u64> = []
+        for id in 1..=8u64 { if t.pick(2) == 1 { current.push(id) } }
+        let edit = TagEdit {}
+        for id in 1..=8u64 {
+            match t.pick(3) { 0 => edit.add.push(id), 1 => edit.remove.push(id), _ => () }
+        }
+        let after = edit.apply(current)
+        let holds = true
+        for id in 1..=8u64 {
+            let expected = edit.add.contains(id) || (current.contains(id) && !edit.remove.contains(id))
+            if after.contains(id) != expected { holds = false }
+        }
+        let again = edit.apply(after)
+        holds && again == after
+    }
+}
+
+priv fn on_bulk(method: str, parameters: str, task_id: str) -> papercut.paperless.Step {
+    papercut.paperless.on(.Post, "/api/documents/bulk_edit/", 200, "{\"result\":\"OK\",\"task_id\":\"$task_id\"}")
+        .sending("{\"documents\":[1,2],\"method\":\"$method\",\"parameters\":$parameters}")
+}
+
+test "a bulk change sends explicit IDs and waits for each step" {
+    provide {
+        std.sys.Clock.Test,
+        papercut.paperless.Api.Script([
+            papercut.paperless.on_get("/api/document_types/?name__iexact=Invoice", found(7, "Invoice")),
+            on_bulk("modify_tags", r#"{"add_tags":[3],"remove_tags":[]}"#, "t1"),
+            papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "started", "null")),
+            papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "success", "{}")),
+            on_bulk("set_correspondent", r#"{"correspondent":null}"#, "t2"),
+            papercut.paperless.on_get("/api/tasks/?task_id=t2", task("t2", "success", "{}")),
+            on_bulk("set_document_type", r#"{"document_type":7}"#, "t3"),
+            papercut.paperless.on_get("/api/tasks/?task_id=t3", task("t3", "success", "{}")),
+        ]),
+    } {
+        assert use_tool("update_documents", r#"{"ids":[1,2],"add_tags":[3],"correspondent":null,"document_type":"Invoice"}"#)
+            == r#"{"documents":2,"done":["tags","correspondent","document type"],"pending":[]}"#
+        assert papercut.paperless.ScriptControl.unused() == 0
+    }
+}
+
+test "a bulk change that fails halfway says what was already done" {
+    provide {
+        std.sys.Clock.Test,
+        papercut.paperless.Api.Script([
+            on_bulk("modify_tags", r#"{"add_tags":[],"remove_tags":[3]}"#, "t1"),
+            papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "success", "{}")),
+            on_bulk("set_storage_path", r#"{"storage_path":8}"#, "t2"),
+            papercut.paperless.on_get("/api/tasks/?task_id=t2", task("t2", "failure", r#"{"error_message":"disk full"}"#)),
+        ]),
+    } {
+        assert use_tool("update_documents", r#"{"ids":[1,2],"remove_tags":[3],"storage_path":8}"#)
+            == "error: Paperless rejected the request: changing the storage path failed because disk full. Already changed: tags."
+    }
+}
+
+test "a slow bulk change is handed back as a task" {
+    let steps: Vec<papercut.paperless.Step> = [on_bulk("modify_tags", r#"{"add_tags":[3],"remove_tags":[]}"#, "t1")]
+    // 0.1 + 0.2 + 0.4 + 0.8 + 1.6 seconds, then every 2 seconds up to 30.
+    for _ in 0..20u64 { steps.push(papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "started", "null"))) }
+    provide { std.sys.Clock.Test, papercut.paperless.Api.Script(move steps) } {
+        assert use_tool("update_documents", r#"{"ids":[1,2],"add_tags":[3]}"#)
+            == r#"{"documents":2,"done":[],"pending":[{"change":"tags","task_id":"t1"}]}"#
+        let waited = std.sys.Clock.Test.reading()
+        assert waited >= 30_000_000_000 && waited < 30_100_000_000
+    }
+}
+
+test "a misspelled name in a bulk change changes nothing" {
+    provide {
+        std.sys.Clock.Fixed,
+        papercut.paperless.Api.Script([papercut.paperless.on_get("/api/correspondents/?name__iexact=Amce", NOTHING)]),
+    } {
+        assert use_tool("update_documents", r#"{"ids":[1,2],"add_tags":[3],"correspondent":"Amce"}"#)
+            == "error: There is no correspondent named \"Amce\". Look up the existing names first, or use an ID."
+    }
+}
+
+test "document lists are short and free of repeats" {
+    let too_many: Vec<u64> = []
+    for id in 1..=101u64 { too_many.push(id) }
+    assert (try check_ids(too_many)) is .Err(_)
+    assert (try check_ids(too_many[0..100])) is .Ok(_)
+    assert (try check_ids([])) is .Err(_)
+    assert (try check_ids([4, 5, 4])) == Result.Err(Invalid { message: "document ID 4 is listed twice" })
+}
+
+test "notes are trimmed and never empty" {
+    let notes = r#"[{"id":1,"note":"Paid","created":"2026-12-28T10:42:45Z","user":null}]"#
+    provide {
+        std.sys.Clock.Fixed,
+        papercut.paperless.Api.Script([papercut.paperless.on(.Post, "/api/documents/1/notes/", 200, notes).sending(r#"{"note":"Paid"}"#)]),
+    } {
+        assert use_tool("add_note", r#"{"id":1,"text":" Paid\n"}"#) == r#"{"notes":[{"id":1,"text":"Paid","created":"2026-12-28T10:42:45Z"}]}"#
+        assert use_tool("add_note", r#"{"id":1,"text":" "}"#) == "error: Invalid arguments: text must not be empty."
+    }
+}

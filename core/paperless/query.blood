@@ -1,0 +1,97 @@
+namespace papercut.paperless
+
+/// Every query parameter the adapter sends.
+///
+/// Paperless ignores parameters it does not know, so a misspelled filter would quietly return the
+/// wrong documents. Keeping the names in one closed enum rules out typos at call sites. `e2e/tests`
+/// covers the names themselves: it searches with every filter where leaving it out changes the result.
+@derive(Copy, Eq, Show, std.Name)
+pub enum Param {
+    Page
+    PageSize
+    Fields
+    Ordering
+    Text
+    TitleSearch
+    Query
+    MoreLikeId
+    @std.Name(text: "tags__id__all")
+    TagsAll
+    @std.Name(text: "tags__id__none")
+    TagsNone
+    @std.Name(text: "correspondent__id__in")
+    CorrespondentIn
+    @std.Name(text: "document_type__id__in")
+    DocumentTypeIn
+    @std.Name(text: "storage_path__id__in")
+    StoragePathIn
+    @std.Name(text: "correspondent__isnull")
+    CorrespondentMissing
+    @std.Name(text: "document_type__isnull")
+    DocumentTypeMissing
+    @std.Name(text: "storage_path__isnull")
+    StoragePathMissing
+    @std.Name(text: "archive_serial_number__isnull")
+    SerialNumberMissing
+    ArchiveSerialNumber
+    IsTagged
+    IsInInbox
+    @std.Name(text: "created__date__gte")
+    CreatedFrom
+    @std.Name(text: "created__date__lte")
+    CreatedTo
+    @std.Name(text: "added__date__gte")
+    AddedFrom
+    @std.Name(text: "added__date__lte")
+    AddedTo
+    CustomFieldQuery
+    @std.Name(text: "id__in")
+    IdIn
+    @std.Name(text: "name__iexact")
+    NameIs
+    @std.Name(text: "name__icontains")
+    NameContains
+    Original
+    TaskId
+}
+
+/// An encoded query string under construction.
+@derive(Eq, Show)
+pub struct Query {
+    priv encoded: str = ""
+}
+
+pub fn Query.new() -> Query { Query {} }
+
+pub fn Query.set(mut q: Query, param: Param, value: str) {
+    if !q.encoded.is_empty() { q.encoded.push("&") }
+    q.encoded.push(param.name())
+    q.encoded.push("=")
+    std.url.encode_component(mut q.encoded, value)
+}
+
+pub fn Query.set_number(mut q: Query, param: Param, value: u64) { q.set(param, "$value") }
+
+pub fn Query.set_flag(mut q: Query, param: Param, value: bool) { q.set(param, "$value") }
+
+/// Sets `param` when there is a value, and leaves the query alone otherwise.
+pub fn Query.set_some(mut q: Query, param: Param, value: Option<str>) {
+    if value is .Some(text) { q.set(param, text) }
+}
+
+/// Sets `param` to a comma-separated ID list, unless the list is empty.
+pub fn Query.set_ids(mut q: Query, param: Param, ids: [u64]) {
+    if ids.len() == 0 { return }
+    q.set(param, join_ids(ids))
+}
+
+pub fn Query.text(q: Query) -> str { q.encoded.clone() }
+
+priv fn join_ids(ids: [u64]) -> str {
+    let out = ""
+    for id in ids {
+        if !out.is_empty() { out.push(",") }
+        out.push_u64(id)
+    }
+    out
+}

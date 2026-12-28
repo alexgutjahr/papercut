@@ -1,0 +1,8 @@
+{
+  "name": "papercut-conformance",
+  "private": true,
+  "description": "Pins the official MCP conformance suite and everything it depends on.",
+  "dependencies": {
+    "@modelcontextprotocol/conformance": "0.2.0"
+  }
+}

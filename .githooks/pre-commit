@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Turned on by `./dev hooks`.
+exec ./dev check

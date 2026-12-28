@@ -1,0 +1,75 @@
+namespace papercut.paperless
+
+/// How long the first wait between two looks at a task is. Each wait doubles, up to [[MAX_WAIT_MS]].
+priv const FIRST_WAIT_MS: u64 = 100
+priv const MAX_WAIT_MS: u64 = 2_000
+
+/// Background work in Paperless, such as consuming an upload.
+@derive(std.Json)
+pub struct Task {
+    pub task_id: str
+    pub status: str
+    pub result_data: Option<Task.Outcome>
+}
+
+@derive(std.Json)
+pub struct Task.Outcome {
+    /// The document an upload became.
+    pub document_id: Option<u64>
+    /// The document an upload duplicates.
+    pub duplicate_of: Option<u64>
+    pub reason: Option<str>
+    pub error_message: Option<str>
+}
+
+/// What Paperless answers when it queues work.
+@derive(std.Json)
+pub struct Queued {
+    pub task_id: str
+}
+
+@derive(Copy, Eq, Show, std.Json, std.JsonSchema)
+@std.Json(rename_all: "snake_case")
+pub enum Progress {
+    /// Still queued or running.
+    Pending
+    Done
+    Failed
+}
+
+pub fn Task.progress(t: Task) -> Progress {
+    match t.status {
+        "success" => .Done,
+        "failure" | "revoked" => .Failed,
+        _ => .Pending,
+    }
+}
+
+/// Why a failed task failed, in Paperless's words.
+pub fn Task.failure(t: Task) -> str {
+    let .Some(outcome) = t.result_data else { return "Paperless gave no reason" }
+    if outcome.duplicate_of is .Some(id) { return "it is a duplicate of document $id" }
+    let words = outcome.reason ?? outcome.error_message ?? "Paperless gave no reason"
+    clip(words, MAX_DETAIL)
+}
+
+pub fn get_task(task_id: str) -> Task needs { Api } fails { Error } {
+    let query = Query.new()
+    query.set(.TaskId, task_id)
+    let page = fetch<Page<Task>>(Call.get("/api/tasks/", query))?
+    for task in move page.results { return task }
+    fail Error.NotFound("no task has the ID $task_id, or it belongs to another Paperless user")
+}
+
+/// Looks at a task until it ends or `patience_ms` has passed, and returns its last state.
+pub fn wait_for_task(task_id: str, patience_ms: u64) -> Task needs { Api, std.sys.Clock } fails { Error } {
+    let deadline = std.sys.Clock.now().saturating_add(patience_ms * 1_000_000)
+    loop (wait_ms: u64 = FIRST_WAIT_MS) {
+        let task = get_task(task_id)?
+        let now = std.sys.Clock.now()
+        if task.progress() != .Pending || now >= deadline { break task }
+        let left_ms = (deadline - now) / 1_000_000 + 1
+        std.sys.Clock.sleep(std.time.millis(std.num.min<u64>(wait_ms, left_ms).to_i64()))
+        continue(std.num.min<u64>(wait_ms * 2, MAX_WAIT_MS))
+    }
+}

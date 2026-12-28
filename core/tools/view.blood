@@ -1,0 +1,258 @@
+/// What agents see: documents with names in place of IDs.
+namespace papercut.tools
+
+/// What a tool may know about the deployment. Secrets never get this far.
+pub struct Context {
+    pub access: papercut.Access
+    /// Where people open Paperless in a browser, without a trailing slash.
+    pub public_url: str
+    pub max_file_bytes: u64
+}
+
+/// A mistake in the arguments, worded so the caller can correct it.
+@derive(Eq, Show)
+pub struct Invalid {
+    pub message: str
+}
+
+/// The IDs a set of documents refers to.
+priv struct Mentions {
+    priv tags: Vec<u64> = []
+    priv correspondents: Vec<u64> = []
+    priv document_types: Vec<u64> = []
+    priv storage_paths: Vec<u64> = []
+}
+
+priv fn note_id(mut ids: Vec<u64>, id: u64) {
+    if !ids.contains(id) { ids.push(id) }
+}
+
+priv fn note_some(mut ids: Vec<u64>, id: Option<u64>) {
+    if id is .Some(value) { note_id(mut ids, value) }
+}
+
+/// Names for the IDs in a [[Mentions]].
+priv struct Names {
+    priv tags: Map<u64, str>
+    priv correspondents: Map<u64, str>
+    priv document_types: Map<u64, str>
+    priv storage_paths: Map<u64, str>
+}
+
+priv fn look_up(m: Mentions) -> Names needs { papercut.paperless.Api } fails { papercut.paperless.Error } {
+    Names {
+        tags: papercut.paperless.names_of(.Tag, m.tags)?,
+        correspondents: papercut.paperless.names_of(.Correspondent, m.correspondents)?,
+        document_types: papercut.paperless.names_of(.DocumentType, m.document_types)?,
+        storage_paths: papercut.paperless.names_of(.StoragePath, m.storage_paths)?,
+    }
+}
+
+/// The name of `id`. Paperless hides objects its user may not see but still reports their IDs.
+priv fn name_or_private(names: Map<u64, str>, id: u64) -> str {
+    names.get_cloned(id) ?? "(private, ID $id)"
+}
+
+priv fn some_name(names: Map<u64, str>, id: Option<u64>) -> Option<str> {
+    match id {
+        .Some(value) => .Some(name_or_private(names, value)),
+        .None => .None,
+    }
+}
+
+priv fn all_names(names: Map<u64, str>, ids: [u64]) -> Vec<str> {
+    [name_or_private(names, id) for id in ids]
+}
+
+/// One document in a list.
+@derive(std.Json, std.JsonSchema)
+pub struct ListedDocument {
+    pub id: u64
+    pub title: str
+    /// The date on the document itself, YYYY-MM-DD.
+    @std.Json(omit_empty: true)
+    pub created: Option<str>
+    /// When the document entered Paperless.
+    @std.Json(omit_empty: true)
+    pub added: Option<str>
+    @std.Json(omit_empty: true)
+    pub correspondent: Option<str>
+    @std.Json(omit_empty: true)
+    pub document_type: Option<str>
+    @std.Json(omit_empty: true)
+    pub storage_path: Option<str>
+    pub tags: Vec<str>
+    @std.Json(omit_empty: true)
+    pub archive_serial_number: Option<u64>
+    @std.Json(omit_empty: true)
+    pub page_count: Option<u64>
+    /// The passage that matched a full-text search.
+    @std.Json(omit_empty: true)
+    pub snippet: Option<str>
+}
+
+priv fn listed(documents: Vec<papercut.paperless.Summary>) -> Vec<ListedDocument>
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+{
+    let mentions = Mentions {}
+    for d in documents {
+        for tag in d.tags { note_id(mut mentions.tags, tag) }
+        note_some(mut mentions.correspondents, d.correspondent)
+        note_some(mut mentions.document_types, d.document_type)
+        note_some(mut mentions.storage_paths, d.storage_path)
+    }
+    let names = look_up(mentions)?
+    [ListedDocument {
+        id: d.id,
+        title: d.title.clone(),
+        created: d.created.clone(),
+        added: d.added.clone(),
+        correspondent: some_name(names.correspondents, d.correspondent),
+        document_type: some_name(names.document_types, d.document_type),
+        storage_path: some_name(names.storage_paths, d.storage_path),
+        tags: all_names(names.tags, d.tags),
+        archive_serial_number: d.archive_serial_number,
+        page_count: d.page_count,
+        snippet: snippet(d),
+    } for d in documents]
+}
+
+/// The matching passage as plain text. Paperless sends HTML with the matches in bold.
+priv fn snippet(d: papercut.paperless.Summary) -> Option<str> {
+    let .Some(hit) = d.hit else { return .None }
+    let .Some(html) = hit.highlights else { return .None }
+    let text = html.replace("<b>", "").replace("</b>", "")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#x27;", "'").replace("&amp;", "&")
+        .trim()
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// Everything about one document except its text.
+@derive(std.Json, std.JsonSchema)
+pub struct DocumentDetails {
+    pub id: u64
+    pub title: str
+    /// The date on the document itself, YYYY-MM-DD.
+    @std.Json(omit_empty: true)
+    pub created: Option<str>
+    @std.Json(omit_empty: true)
+    pub added: Option<str>
+    @std.Json(omit_empty: true)
+    pub modified: Option<str>
+    @std.Json(omit_empty: true)
+    pub correspondent: Option<str>
+    @std.Json(omit_empty: true)
+    pub document_type: Option<str>
+    @std.Json(omit_empty: true)
+    pub storage_path: Option<str>
+    pub tags: Vec<str>
+    @std.Json(omit_empty: true)
+    pub archive_serial_number: Option<u64>
+    @std.Json(omit_empty: true)
+    pub original_file_name: Option<str>
+    @std.Json(omit_empty: true)
+    pub mime_type: Option<str>
+    @std.Json(omit_empty: true)
+    pub page_count: Option<u64>
+    pub custom_fields: Vec<FieldReading>
+    pub notes: Vec<NoteReading>
+    /// Length of the recognized text in characters; read it with get_document_text.
+    pub text_length: u64
+    /// Whether the Paperless user behind papercut may change this document.
+    pub can_change: bool
+    /// Opens the document in the Paperless web interface.
+    pub url: str
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct FieldReading {
+    pub name: str
+    pub data_type: str
+    pub value: std.json.Value
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct NoteReading {
+    pub id: u64
+    pub text: str
+    @std.Json(omit_empty: true)
+    pub created: Option<str>
+    @std.Json(omit_empty: true)
+    pub author: Option<str>
+}
+
+priv fn details(d: papercut.paperless.Document, context: Context) -> DocumentDetails
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+{
+    let mentions = Mentions { tags: d.tags.clone() }
+    note_some(mut mentions.correspondents, d.correspondent)
+    note_some(mut mentions.document_types, d.document_type)
+    note_some(mut mentions.storage_paths, d.storage_path)
+    let names = look_up(mentions)?
+    DocumentDetails {
+        id: d.id,
+        title: d.title.clone(),
+        created: d.created.clone(),
+        added: d.added.clone(),
+        modified: d.modified.clone(),
+        correspondent: some_name(names.correspondents, d.correspondent),
+        document_type: some_name(names.document_types, d.document_type),
+        storage_path: some_name(names.storage_paths, d.storage_path),
+        tags: all_names(names.tags, d.tags),
+        archive_serial_number: d.archive_serial_number,
+        original_file_name: d.original_file_name.clone(),
+        mime_type: d.mime_type.clone(),
+        page_count: d.page_count,
+        custom_fields: field_readings(d.custom_fields)?,
+        notes: note_readings(d.notes),
+        text_length: d.content.char_count(),
+        can_change: d.user_can_change,
+        url: "${context.public_url}/documents/${d.id}/details",
+    }
+}
+
+priv fn note_readings(notes: Vec<papercut.paperless.Note>) -> Vec<NoteReading> {
+    let out: Vec<NoteReading> = []
+    for n in notes {
+        let author: Option<str> = match n.user {
+            .Some(user) => .Some(user.username.clone()),
+            .None => .None,
+        }
+        out.push(NoteReading { id: n.id, text: n.note.clone(), created: n.created.clone(), author })
+    }
+    out
+}
+
+/// Field values under their names, with the label in place of a `select` choice's ID.
+priv fn field_readings(values: Vec<papercut.paperless.FieldValue>) -> Vec<FieldReading>
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+{
+    let out: Vec<FieldReading> = []
+    if values.is_empty() { return out }
+    let fields = papercut.paperless.custom_fields()?
+    for v in values {
+        let reading = FieldReading { name: "(private, ID ${v.field})", data_type: "unknown", value: v.value.clone() }
+        for f in fields {
+            if f.id == v.field { reading = FieldReading { name: f.name.clone(), data_type: f.data_type.clone(), value: shown_value(f, v.value) } }
+        }
+        out.push(reading)
+    }
+    out
+}
+
+priv fn shown_value(field: papercut.paperless.CustomField, value: std.json.Value) -> std.json.Value {
+    for choice in field.choices() {
+        if value.as_str_view() is .Some(id) && id == choice.id { return .Str(choice.label.clone()) }
+    }
+    value.clone()
+}
+
+/// Checks a page request against the limits every list tool shares.
+priv fn check_page(page: u64, limit: u64, max_limit: u64) fails { Invalid } {
+    if page == 0 { fail Invalid { message: "page starts at 1" } }
+    if limit == 0 || limit > max_limit { fail Invalid { message: "limit must be from 1 to $max_limit" } }
+}
+
+priv fn next_page(page: u64, next: Option<str>) -> Option<u64> {
+    if next is .Some(_) { .Some(page + 1) } else { .None }
+}

@@ -1,0 +1,42 @@
+namespace papercut.tools
+
+test "each document moves to the trash on its own" {
+    provide {
+        std.sys.Clock.Fixed,
+        papercut.paperless.Api.Script([
+            papercut.paperless.on(.Delete, "/api/documents/1/", 204, ""),
+            papercut.paperless.on(.Delete, "/api/documents/2/", 404, r#"{"detail":"No Document matches the given query."}"#),
+            papercut.paperless.on(.Delete, "/api/documents/3/", 204, ""),
+        ]),
+    } {
+        assert use_tool("trash_documents", r#"{"ids":[1,2,3]}"#)
+            == r#"{"trashed":[1,3],"failed":[{"id":2,"reason":"Not found: No Document matches the given query."}]}"#
+        assert papercut.paperless.ScriptControl.unused() == 0
+    }
+}
+
+test "the trash is listed without the documents' text" {
+    let trash = r#"{"count":1,"next":null,"results":[{"id":4,"title":"x","content":"private words","deleted_at":"2026-12-28T11:05:42Z","tags":[1]}]}"#
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([papercut.paperless.on_get("/api/trash/?page=1&page_size=20", trash)]) } {
+        assert use_tool("list_trash", "{}") == r#"{"total":1,"page":1,"documents":[{"id":4,"title":"x","deleted_at":"2026-12-28T11:05:42Z"}]}"#
+    }
+}
+
+// The same Paperless endpoint empties the trash for good when `action` is `empty`.
+test "restoring names its action and its documents" {
+    provide {
+        std.sys.Clock.Fixed,
+        papercut.paperless.Api.Script([papercut.paperless.on(.Post, "/api/trash/", 200, r#"{"result":"OK","doc_ids":[4,5]}"#).sending(r#"{"action":"restore","documents":[4,5]}"#)]),
+    } {
+        assert use_tool("restore_documents", r#"{"ids":[4,5]}"#) == r#"{"restored":[4,5]}"#
+    }
+}
+
+test "an empty list never reaches Paperless" {
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
+        for name in ["trash_documents", "restore_documents"] {
+            assert use_tool(name, r#"{"ids":[]}"#) == "error: Invalid arguments: ids must hold from 1 to 100 document IDs."
+            assert use_tool(name, "{}").starts_with("error: Invalid arguments: \"ids\"")
+        }
+    }
+}

@@ -1,0 +1,211 @@
+namespace papercut.tools
+
+pub const MAX_METADATA_LIMIT: u64 = 500
+/// Paperless's "automatic" matching: it learns from filed documents. The web interface picks it
+/// for new entries too.
+priv const MATCH_AUTO: u64 = 6
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct ListMetadataArgs {
+    pub kind: papercut.paperless.Kind
+    /// Only entries whose name contains this text, ignoring case.
+    pub name_contains: Option<str>
+    pub page: u64 = 1
+    /// Entries per page, from 1 to 500.
+    pub limit: u64 = 100
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct MetadataList {
+    /// All matching entries, not only those on this page.
+    pub total: u64
+    pub page: u64
+    /// The page to ask for next; absent on the last page.
+    @std.Json(omit_empty: true)
+    pub next_page: Option<u64>
+    pub entries: Vec<MetadataEntry>
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct MetadataEntry {
+    pub id: u64
+    pub name: str
+    /// How many documents use it.
+    @std.Json(omit_empty: true)
+    pub document_count: Option<u64>
+    /// Tags only: the ID of the tag this one sits under.
+    @std.Json(omit_empty: true)
+    pub parent_id: Option<u64>
+    /// Tags only: whether the tag marks documents as being in the inbox.
+    @std.Json(omit_empty: true)
+    pub is_inbox_tag: Option<bool>
+    /// Storage paths only: the path template.
+    @std.Json(omit_empty: true)
+    pub path: Option<str>
+    /// Custom fields only: the type of value the field holds.
+    @std.Json(omit_empty: true)
+    pub data_type: Option<str>
+    /// Custom fields of type select only: the values to choose from.
+    @std.Json(omit_empty: true)
+    pub choices: Vec<str>
+}
+
+@derive(std.Json)
+priv struct MetadataRow {
+    priv id: u64
+    priv name: str
+    priv document_count: Option<u64>
+    priv parent: Option<u64>
+    priv is_inbox_tag: Option<bool>
+    priv path: Option<str>
+    priv data_type: Option<str>
+    priv extra_data: Option<papercut.paperless.CustomField.Extra>
+}
+
+pub fn list_metadata(args: ListMetadataArgs) -> MetadataList
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+{
+    check_page(args.page, args.limit, MAX_METADATA_LIMIT)?
+    let query = papercut.paperless.Query.new()
+    query.set_some(.NameContains, args.name_contains)
+    query.set_number(.Page, args.page)
+    query.set_number(.PageSize, args.limit)
+    let page = papercut.paperless.fetch<papercut.paperless.Page<MetadataRow>>(papercut.paperless.Call.get(args.kind.path(), query))?
+    MetadataList {
+        total: page.count,
+        page: args.page,
+        next_page: next_page(args.page, page.next),
+        entries: [metadata_entry(row) for row in page.results],
+    }
+}
+
+priv fn metadata_entry(row: MetadataRow) -> MetadataEntry {
+    let choices: Vec<str> = []
+    if row.extra_data is .Some(extra) && extra.select_options is .Some(options) {
+        for option in options { choices.push(option.label.clone()) }
+    }
+    MetadataEntry {
+        id: row.id,
+        name: row.name.clone(),
+        document_count: row.document_count,
+        parent_id: row.parent,
+        is_inbox_tag: row.is_inbox_tag,
+        path: row.path.clone(),
+        data_type: row.data_type.clone(),
+        choices,
+    }
+}
+
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct SuggestArgs {
+    /// The document's ID.
+    pub id: u64
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct Suggestions {
+    pub correspondents: Vec<str>
+    pub document_types: Vec<str>
+    pub storage_paths: Vec<str>
+    pub tags: Vec<str>
+    /// Dates found in the text, YYYY-MM-DD.
+    pub dates: Vec<str>
+}
+
+@derive(std.Json)
+priv struct SuggestedIds {
+    priv correspondents: Vec<u64>
+    priv document_types: Vec<u64>
+    priv storage_paths: Vec<u64>
+    priv tags: Vec<u64>
+    priv dates: Vec<str>
+}
+
+pub fn suggest_metadata(args: SuggestArgs) -> Suggestions
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error }
+{
+    let found = papercut.paperless.fetch<SuggestedIds>(
+        papercut.paperless.Call.get("/api/documents/${args.id}/suggestions/", papercut.paperless.Query.new()),
+    )?
+    let names = look_up(Mentions {
+        tags: found.tags.clone(),
+        correspondents: found.correspondents.clone(),
+        document_types: found.document_types.clone(),
+        storage_paths: found.storage_paths.clone(),
+    })?
+    Suggestions {
+        correspondents: all_names(names.correspondents, found.correspondents),
+        document_types: all_names(names.document_types, found.document_types),
+        storage_paths: all_names(names.storage_paths, found.storage_paths),
+        tags: all_names(names.tags, found.tags),
+        dates: found.dates.clone(),
+    }
+}
+
+/// The kinds agents may create. Custom fields are left to people: they change what every document
+/// can hold.
+@derive(Copy, Eq, Show, std.Json, std.JsonSchema)
+@std.Json(rename_all: "snake_case")
+pub enum NewKind {
+    Tag
+    Correspondent
+    DocumentType
+    StoragePath
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct CreateMetadataArgs {
+    pub kind: NewKind
+    pub name: str
+    /// Tags only: the tag to put the new one under.
+    pub parent: Option<papercut.paperless.Ref>
+    /// Storage paths only, and required there: the path template, for example {{ created_year }}/{{ correspondent }}/{{ title }}
+    pub path: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct CreatedMetadata {
+    pub id: u64
+    pub name: str
+    /// false when an entry with this name already existed; nothing was changed then.
+    pub created: bool
+}
+
+@derive(std.Json)
+priv struct CreatedRow {
+    priv id: u64
+    priv name: str
+}
+
+pub fn create_metadata(args: CreateMetadataArgs) -> CreatedMetadata
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+{
+    let name = args.name.trim()
+    if name.is_empty() { fail Invalid { message: "name must not be empty" } }
+    let is_path = args.kind is .StoragePath
+    if args.path is .Some(_) && !is_path { fail Invalid { message: "path is only for storage paths" } }
+    if args.path is .None && is_path { fail Invalid { message: "a storage path needs a path template" } }
+    if args.parent is .Some(_) && !(args.kind is .Tag) { fail Invalid { message: "parent is only for tags" } }
+    let kind: papercut.paperless.Kind = match args.kind {
+        .Tag => .Tag,
+        .Correspondent => .Correspondent,
+        .DocumentType => .DocumentType,
+        .StoragePath => .StoragePath,
+    }
+    // Paperless would accept "finance" next to "Finance". Reusing the existing entry avoids that.
+    match try papercut.paperless.resolve(kind, .Name(name.clone())) {
+        .Ok(id) => return CreatedMetadata { id, name, created: false },
+        .Err(papercut.paperless.Error.UnknownName { .. }) => (),
+        .Err(other) => fail other.clone(),
+    }
+    let body = std.json.object()
+    body.push("name", .Str(name))
+    body.push("matching_algorithm", std.json.Value.from_u64(MATCH_AUTO))
+    if args.path is .Some(template) { body.push("path", .Str(template.clone())) }
+    if args.parent is .Some(target) { body.push("parent", std.json.Value.from_u64(papercut.paperless.resolve(.Tag, target)?)) }
+    let row = papercut.paperless.fetch<CreatedRow>(papercut.paperless.Call.json<std.json.Value>(.Post, kind.path(), body.finish()))?
+    CreatedMetadata { id: row.id, name: row.name, created: true }
+}

@@ -1,0 +1,7 @@
+# Only what the build stage copies. Everything else would just invalidate the cache.
+*
+!core
+!server
+!workspace.blood
+!package.lock
+!blood-lint.json

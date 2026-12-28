@@ -1,0 +1,127 @@
+namespace papercut.paperless
+
+/// The longest explanation passed on from a Paperless error reply.
+priv const MAX_DETAIL: u64 = 600
+
+/// Why Paperless did not do what was asked.
+@derive(Eq, Show)
+pub enum Error {
+    Unreachable { reason: str }
+    /// Paperless does not trust the host name the adapter used (`ALLOWED_HOSTS`).
+    HostRefused
+    /// The adapter's own API token was refused.
+    TokenRefused
+    /// Paperless does not speak [[API_VERSION]].
+    VersionRefused
+    Forbidden { detail: str }
+    NotFound { detail: str }
+    /// The request was understood and refused, such as an invalid value.
+    Rejected { detail: str }
+    UnknownName { kind: Kind, name: str }
+    /// Several objects share the name, which Paperless allows for different owners.
+    AmbiguousName { kind: Kind, name: str, ids: Vec<u64> }
+    /// A file or reply is bigger than the operator allows.
+    TooLarge { limit: u64 }
+    /// A redirect, which an API never sends: the base URL is wrong.
+    Redirected { status: u16 }
+    Failing { status: u16 }
+    /// A success reply that does not have the documented shape.
+    Unexpected { detail: str }
+}
+
+/// One or two sentences for the agent: what happened, and what would fix it.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Unreachable(reason) => "Paperless cannot be reached: $reason. This is a server problem, so changing the request will not help.",
+        .HostRefused => "Paperless refused the host name papercut uses. The operator needs to add the host from papercut's PAPERLESS_URL to PAPERLESS_ALLOWED_HOSTS in the settings of Paperless.",
+        .TokenRefused => "Paperless refused papercut's API token. The operator needs to set a valid PAPERLESS_TOKEN.",
+        .VersionRefused => "This Paperless release does not support REST API version $API_VERSION. The operator needs to update Paperless-ngx.",
+        .Forbidden(detail) => "The Paperless user behind papercut may not do this: $detail",
+        .NotFound(detail) => "Not found: $detail",
+        .Rejected(detail) => "Paperless rejected the request: $detail",
+        .UnknownName { kind, name } => "There is no ${kind.label()} named \"$name\". Look up the existing names first, or use an ID.",
+        .AmbiguousName { kind, name, ids } => "More than one ${kind.label()} is named \"$name\". Use one of these IDs instead: ${join_ids(ids)}.",
+        .TooLarge(limit) => "That is larger than the ${limit / papercut.BYTES_PER_MB} MB the operator allows (PAPERCUT_MAX_FILE_MB).",
+        .Redirected(status) => "Paperless answered with a redirect ($status). The operator needs to set PAPERLESS_URL to the final address.",
+        .Failing(status) => "Paperless failed with status $status. Trying again later may help.",
+        .Unexpected(detail) => "Paperless sent an unexpected reply: $detail",
+    }
+}
+
+/// The error behind a reply that is not a 2xx.
+pub fn Error.from_reply(reply: Reply) -> Error {
+    let detail = explain(reply.body) ?? "no reason was given"
+    match reply.status {
+        // Django answers an untrusted host with an HTML page; the API itself always uses JSON.
+        400 => if reply.content_type.starts_with("text/html") { .HostRefused } else { .Rejected(detail) },
+        401 => .TokenRefused,
+        403 => .Forbidden(detail),
+        404 => .NotFound(detail),
+        406 => .VersionRefused,
+        s => if s >= 500 { .Failing(s) } else if s >= 300 && s < 400 { .Redirected(s) } else { .Rejected(detail) },
+    }
+}
+
+/// The human-readable part of an error body, or `None` when there is none.
+///
+/// Paperless uses several shapes: `{"detail": ".."}`, `{"error": ".."}`, `{"field": [".."]}`,
+/// nested objects per list item, a bare list, and plain text.
+pub fn explain(body: [u8]) -> Option<str> {
+    let text = std.text.from_utf8_lossy(body)
+    let out = ""
+    match try std.json.Value.parse(text) {
+        .Ok(value) => {
+            if value.is_object() && !names_a_problem(value) { return .None }
+            collect(value, "", mut out)
+        },
+        .Err(_) => {
+            let plain = text.trim()
+            if !plain.starts_with("<") { out.push(plain) }
+        },
+    }
+    if out.is_empty() { .None } else { .Some(clip(out, MAX_DETAIL)) }
+}
+
+/// Whether every member could be an error: a message, or a list or object of messages. A document
+/// or a page of results has numbers and flags, so it does not qualify.
+priv fn names_a_problem(value: std.json.Value) -> bool {
+    match value {
+        .Object { keys: _, values } => {
+            for i in 0..values.len() {
+                let member = values.get(i)
+                if !(member.is_str() || member.is_array() || member.is_object()) { return false }
+            }
+            values.len() > 0
+        },
+        _ => false,
+    }
+}
+
+priv fn collect(value: std.json.Value, path: str, mut out: str) {
+    match value {
+        .Str { value: text } => {
+            if !out.is_empty() { out.push("; ") }
+            if !path.is_empty() { out.push("$path: ") }
+            out.push(text)
+        },
+        .List { items } => for i in 0..items.len() { collect(items.get(i), path, mut out) },
+        .Object { keys, values } => for i in 0..keys.len() { collect(values.get(i), child_path(path, keys.get(i)), mut out) },
+        _ => (),
+    }
+}
+
+/// `parent.key`, leaving out keys that only say "this is an error".
+priv fn child_path(parent: str, key: str) -> str {
+    match key {
+        "detail" | "error" | "non_field_errors" => parent.clone(),
+        _ => if parent.is_empty() { key.clone() } else { "$parent.$key" },
+    }
+}
+
+/// The first `limit` bytes of `text`, cut between characters.
+pub fn clip(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = limit
+    while end > 0 && !text.is_char_boundary(end) { end -= 1 }
+    "${text[0..end]}..."
+}

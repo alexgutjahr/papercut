@@ -1,0 +1,194 @@
+/// Settings, read once at startup from environment variables.
+namespace papercut
+
+pub const DEFAULT_PORT: u16 = 8080
+pub const DEFAULT_WORKERS: u64 = 16
+pub const DEFAULT_MAX_FILE_MB: u64 = 20
+pub const BYTES_PER_MB: u64 = 1_048_576
+priv const MAX_FILE_MB_LIMIT: u64 = 200
+priv const MAX_WORKERS: u64 = 128
+/// Short enough to type, long enough that nobody guesses it over the network.
+priv const MIN_CLIENT_TOKEN_LEN: u64 = 16
+
+/// How much an agent may change in Paperless. Each level includes the ones before it.
+@derive(Copy, Eq, Ord, Show, std.Name)
+pub enum Access {
+    Read
+    Write
+    Delete
+}
+
+/// How MCP clients prove who they are.
+@derive(Eq)
+pub enum ClientAuth {
+    Bearer { token: str }
+    /// Something else guards the endpoint: a reverse proxy, or stdio.
+    Anonymous
+}
+
+/// Which transport the settings are for. Only HTTP needs client authentication.
+@derive(Copy, Eq)
+pub enum Transport {
+    Http
+    Stdio
+}
+
+@derive(Eq)
+pub struct Config {
+    /// Where the adapter reaches Paperless, without a trailing slash.
+    pub paperless_url: str
+    pub paperless_token: str
+    /// Where people open Paperless in a browser, without a trailing slash.
+    pub public_url: str
+    pub client_auth: ClientAuth
+    pub access: Access = .Read
+    pub port: u16 = DEFAULT_PORT
+    pub allowed_origins: Vec<str> = []
+    pub max_file_bytes: u64
+    pub workers: u64 = DEFAULT_WORKERS
+}
+
+/// A setting that keeps the server from starting. Never carries the setting's value, which may be
+/// a secret.
+@derive(Eq, Show)
+pub struct ConfigError {
+    pub variable: str
+    pub problem: str
+}
+
+pub fn ConfigError.message(e: ConfigError) -> str { "${e.variable} ${e.problem}" }
+
+priv fn refuse(variable: str, problem: str) -> ConfigError {
+    ConfigError { variable: variable.clone(), problem: problem.clone() }
+}
+
+/// The trimmed value of `name`; unset and blank are the same.
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let raw = std.sys.Env.var(name) ?? return .None
+    let value = raw.trim()
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+/// `name`, or the contents of the file `name_FILE` points at (the Docker secrets convention).
+priv fn secret(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { ConfigError } {
+    let file_variable = "${name}_FILE"
+    let .Some(path) = setting(file_variable) else {
+        let direct = setting(name) ?? return .None
+        return .Some(header_safe(name, direct)?)
+    }
+    if setting(name) is .Some(_) { fail refuse(name, "and $file_variable are both set; keep one") }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail refuse(file_variable, "cannot be read: ${kind.message()}"),
+        std.Malformed => fail refuse(file_variable, "does not hold UTF-8 text"),
+    }
+    let value = text.trim()
+    if value.is_empty() { fail refuse(file_variable, "points at an empty file") }
+    .Some(header_safe(file_variable, value)?)
+}
+
+/// Both tokens travel in an HTTP header, which cannot carry anything but plain characters.
+priv fn header_safe(variable: str, value: str) -> str fails { ConfigError } {
+    for i in 0..value.len() {
+        if value.byte(i) <= ' ' || value.byte(i) > '~' { fail refuse(variable, "may only contain printable ASCII characters, without spaces") }
+    }
+    value.clone()
+}
+
+priv fn number(name: str, default_value: u64, low: u64, high: u64) -> u64 needs { std.sys.Env } fails { ConfigError } {
+    let .Some(text) = setting(name) else { return default_value }
+    let value = std.num.parse_u64(text) ?? fail refuse(name, "must be a whole number from $low to $high")
+    if value < low || value > high { fail refuse(name, "must be a whole number from $low to $high") }
+    value
+}
+
+priv fn switch(name: str) -> bool needs { std.sys.Env } fails { ConfigError } {
+    let .Some(text) = setting(name) else { return false }
+    match text {
+        "true" | "1" => true,
+        "false" | "0" => false,
+        _ => fail refuse(name, "must be true or false"),
+    }
+}
+
+/// A base URL without its trailing slash.
+priv fn base_url(name: str, raw: str) -> str fails { ConfigError } {
+    let scheme_len: u64 = if raw.starts_with("http://") { 7 } else if raw.starts_with("https://") { 8 } else {
+        fail refuse(name, "must start with http:// or https://")
+    }
+    let end = raw.len()
+    while end > scheme_len && raw.byte(end - 1) == '/' { end -= 1 }
+    if end == scheme_len { fail refuse(name, "has no host") }
+    for i in scheme_len..end {
+        let c = raw.byte(i)
+        if c <= ' ' || c == '?' || c == '#' || c == '@' {
+            fail refuse(name, "must be a plain base URL such as http://paperless:8000")
+        }
+    }
+    raw[0..end].clone()
+}
+
+priv fn access_level(name: str) -> Access needs { std.sys.Env } fails { ConfigError } {
+    let .Some(text) = setting(name) else { return .Read }
+    match text {
+        "read" => .Read,
+        "write" => .Write,
+        "delete" => .Delete,
+        _ => fail refuse(name, "must be read, write or delete"),
+    }
+}
+
+priv fn client_auth(transport: Transport) -> ClientAuth needs { std.sys.Env, std.sys.Fs } fails { ConfigError } {
+    if transport is .Stdio { return .Anonymous }
+    let token = secret("PAPERCUT_TOKEN")?
+    let anonymous = switch("PAPERCUT_ALLOW_ANONYMOUS")?
+    match move token {
+        .Some(value) => {
+            if anonymous { fail refuse("PAPERCUT_ALLOW_ANONYMOUS", "contradicts PAPERCUT_TOKEN; keep one") }
+            if value.len() < MIN_CLIENT_TOKEN_LEN {
+                fail refuse("PAPERCUT_TOKEN", "is shorter than $MIN_CLIENT_TOKEN_LEN characters; try: openssl rand -hex 32")
+            }
+            .Bearer(value)
+        },
+        .None => {
+            if !anonymous { fail refuse("PAPERCUT_TOKEN", "is required: it is the bearer token MCP clients send") }
+            .Anonymous
+        },
+    }
+}
+
+priv fn origins(name: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let .Some(text) = setting(name) else { return out }
+    for part in text.split(",") {
+        let origin = part.trim()
+        if !origin.is_empty() { out.push(origin.lower()) }
+    }
+    out
+}
+
+/// The port to listen on, which the health check needs on its own.
+pub fn port_from_env() -> u16 needs { std.sys.Env } fails { ConfigError } {
+    number("PAPERCUT_PORT", DEFAULT_PORT.to_u64(), 1, 65_535)?.to_u16()
+}
+
+/// Reads and checks every setting. The first problem wins, so fix-and-retry always makes progress.
+pub fn Config.from_env(transport: Transport) -> Config needs { std.sys.Env, std.sys.Fs } fails { ConfigError } {
+    let raw_url = setting("PAPERLESS_URL") ?? fail refuse("PAPERLESS_URL", "is required, such as http://paperless:8000")
+    let paperless_url = base_url("PAPERLESS_URL", raw_url)?
+    let paperless_token = secret("PAPERLESS_TOKEN")? ?? fail refuse("PAPERLESS_TOKEN", "is required: create one under My Profile in Paperless")
+    let public_url = match setting("PAPERLESS_PUBLIC_URL") {
+        .Some(raw) => base_url("PAPERLESS_PUBLIC_URL", raw)?,
+        .None => paperless_url.clone(),
+    }
+    Config {
+        paperless_url,
+        paperless_token,
+        public_url,
+        client_auth: client_auth(transport)?,
+        access: access_level("PAPERCUT_ACCESS")?,
+        port: port_from_env()?,
+        allowed_origins: origins("PAPERCUT_ALLOWED_ORIGINS"),
+        max_file_bytes: number("PAPERCUT_MAX_FILE_MB", DEFAULT_MAX_FILE_MB, 1, MAX_FILE_MB_LIMIT)? * BYTES_PER_MB,
+        workers: number("PAPERCUT_WORKERS", DEFAULT_WORKERS, 1, MAX_WORKERS)?,
+    }
+}

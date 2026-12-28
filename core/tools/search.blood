@@ -1,0 +1,156 @@
+namespace papercut.tools
+
+pub const MAX_SEARCH_LIMIT: u64 = 100
+
+@derive(Copy, Eq, Show, std.Json, std.JsonSchema)
+@std.Json(rename_all: "snake_case")
+pub enum Order {
+    Relevance
+    CreatedNewest
+    CreatedOldest
+    AddedNewest
+    AddedOldest
+    Title
+}
+
+/// Metadata a document can lack.
+@derive(Copy, Eq, Show, std.Json, std.JsonSchema)
+@std.Json(rename_all: "snake_case")
+pub enum Gap {
+    Correspondent
+    DocumentType
+    StoragePath
+    Tags
+    ArchiveSerialNumber
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct SearchArgs {
+    /// Words to find in titles and text; every word must match. Best matches come first.
+    pub text: Option<str>
+    /// Words to find in titles only.
+    pub title: Option<str>
+    /// Paperless search syntax, on its own or to narrow down text or title, for example: type:invoice AND created:[2026-01 to 2026-03]
+    pub query: Option<str>
+    /// Find documents whose content resembles the document with this ID.
+    pub similar_to: Option<u64>
+    /// Only documents that carry all of these tags.
+    pub tags: Vec<papercut.paperless.Ref> = []
+    /// Only documents that carry none of these tags.
+    pub exclude_tags: Vec<papercut.paperless.Ref> = []
+    pub correspondent: Option<papercut.paperless.Ref>
+    pub document_type: Option<papercut.paperless.Ref>
+    pub storage_path: Option<papercut.paperless.Ref>
+    pub archive_serial_number: Option<u64>
+    /// Only documents that lack all of this metadata, for finding what still needs filing.
+    pub missing: Vec<Gap> = []
+    /// true: only documents in the inbox. false: only documents outside it.
+    pub in_inbox: Option<bool>
+    /// Earliest date on the document, YYYY-MM-DD.
+    pub created_from: Option<str>
+    /// Latest date on the document, YYYY-MM-DD.
+    pub created_to: Option<str>
+    /// Earliest day the document entered Paperless, YYYY-MM-DD.
+    pub added_from: Option<str>
+    /// Latest day the document entered Paperless, YYYY-MM-DD.
+    pub added_to: Option<str>
+    /// A Paperless custom field query, for example ["amount", "gt", 100] or ["OR", [["state", "exact", "open"], ["state", "exists", false]]]
+    pub custom_field_query: Option<std.json.Value>
+    /// Defaults to relevance for text searches and to created_newest otherwise.
+    pub order: Option<Order>
+    pub page: u64 = 1
+    /// Documents per page, from 1 to 100.
+    pub limit: u64 = 20
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct SearchResult {
+    /// All matching documents, not only those on this page.
+    pub total: u64
+    pub page: u64
+    /// The page to ask for next; absent on the last page.
+    @std.Json(omit_empty: true)
+    pub next_page: Option<u64>
+    pub documents: Vec<ListedDocument>
+}
+
+pub fn search_documents(args: SearchArgs) -> SearchResult
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+{
+    check_page(args.page, args.limit, MAX_SEARCH_LIMIT)?
+    let query = search_query(args)?
+    let page = papercut.paperless.list_documents(move query)?
+    SearchResult {
+        total: page.count,
+        page: args.page,
+        next_page: next_page(args.page, page.next),
+        documents: listed(page.results)?,
+    }
+}
+
+priv fn search_query(args: SearchArgs) -> papercut.paperless.Query
+    needs { papercut.paperless.Api } fails { papercut.paperless.Error, Invalid }
+{
+    let query = papercut.paperless.Query.new()
+    let ranked = add_search_terms(args, mut query)?
+    query.set_ids(.TagsAll, papercut.paperless.resolve_all(.Tag, args.tags)?)
+    query.set_ids(.TagsNone, papercut.paperless.resolve_all(.Tag, args.exclude_tags)?)
+    if args.correspondent is .Some(target) { query.set_number(.CorrespondentIn, papercut.paperless.resolve(.Correspondent, target)?) }
+    if args.document_type is .Some(target) { query.set_number(.DocumentTypeIn, papercut.paperless.resolve(.DocumentType, target)?) }
+    if args.storage_path is .Some(target) { query.set_number(.StoragePathIn, papercut.paperless.resolve(.StoragePath, target)?) }
+    if args.archive_serial_number is .Some(number) { query.set_number(.ArchiveSerialNumber, number) }
+    for gap in args.missing { add_gap(gap, mut query) }
+    if args.in_inbox is .Some(inside) { query.set_flag(.IsInInbox, inside) }
+    query.set_some(.CreatedFrom, args.created_from)
+    query.set_some(.CreatedTo, args.created_to)
+    query.set_some(.AddedFrom, args.added_from)
+    query.set_some(.AddedTo, args.added_to)
+    if args.custom_field_query is .Some(expression) { query.set(.CustomFieldQuery, expression.encode()) }
+    if ordering(args.order, ranked)? is .Some(key) { query.set(.Ordering, key) }
+    query.set_number(.Page, args.page)
+    query.set_number(.PageSize, args.limit)
+    query
+}
+
+/// Adds the full-text part, if any, and reports whether there is one, because Paperless ranks those
+/// results by relevance. It searches in one way at a time, and only `query` can narrow that down.
+priv fn add_search_terms(args: SearchArgs, mut query: papercut.paperless.Query) -> bool fails { Invalid } {
+    let kinds: u64 = 0
+    if args.text is .Some(words) { kinds += 1; query.set(.Text, words) }
+    if args.title is .Some(words) { kinds += 1; query.set(.TitleSearch, words) }
+    if args.similar_to is .Some(id) { kinds += 1; query.set_number(.MoreLikeId, id) }
+    if kinds > 1 { fail Invalid { message: "use only one of text, title and similar_to" } }
+    if args.query is .Some(expression) {
+        if args.similar_to is .Some(_) { fail Invalid { message: "query cannot narrow down similar_to; use filters such as tags instead" } }
+        kinds += 1
+        query.set(.Query, expression)
+    }
+    kinds > 0
+}
+
+priv fn add_gap(gap: Gap, mut query: papercut.paperless.Query) {
+    match gap {
+        .Correspondent => query.set_flag(.CorrespondentMissing, true),
+        .DocumentType => query.set_flag(.DocumentTypeMissing, true),
+        .StoragePath => query.set_flag(.StoragePathMissing, true),
+        .Tags => query.set_flag(.IsTagged, false),
+        .ArchiveSerialNumber => query.set_flag(.SerialNumberMissing, true),
+    }
+}
+
+/// Paperless's `ordering` value, or `None` to keep its ranking by relevance.
+priv fn ordering(order: Option<Order>, ranked: bool) -> Option<str> fails { Invalid } {
+    let .Some(chosen) = order else { return if ranked { .None } else { .Some("-created") } }
+    match chosen {
+        .Relevance => {
+            if !ranked { fail Invalid { message: "order relevance needs one of text, title, query or similar_to" } }
+            .None
+        },
+        .CreatedNewest => .Some("-created"),
+        .CreatedOldest => .Some("created"),
+        .AddedNewest => .Some("-added"),
+        .AddedOldest => .Some("added"),
+        .Title => .Some("title"),
+    }
+}

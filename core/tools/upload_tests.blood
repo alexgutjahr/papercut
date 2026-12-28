@@ -1,0 +1,75 @@
+namespace papercut.tools
+
+priv fn on_upload() -> papercut.paperless.Step { papercut.paperless.on(.Post, "/api/documents/post_document/", 200, "\"t1\"") }
+
+test "an upload sends every field and returns the new document" {
+    provide {
+        std.sys.Clock.Test,
+        papercut.paperless.Api.Script([
+            papercut.paperless.on_get("/api/correspondents/?name__iexact=Acme", found(4, "Acme")),
+            on_upload(),
+            papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "pending", "null")),
+            papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "success", r#"{"document_id":12}"#)),
+        ]),
+    } {
+        let arguments = r#"{"filename":"Rechnung für März.pdf","content_base64":"JVBERg==","title":"März","created":"2026-03-05","correspondent":"Acme","document_type":7,"storage_path":8,"tags":[1,2],"archive_serial_number":17}"#
+        assert use_tool("upload_document", arguments) == r#"{"task_id":"t1","progress":"done","document_id":12}"#
+        let form = papercut.paperless.ScriptControl.last_form()
+        assert form.contains("name=\"document\"; filename=\"Rechnung für März.pdf\"\r\nContent-Type: application/octet-stream\r\n\r\n%PDF\r\n")
+        let fields: [(str, str)] = [
+            ("title", "März"), ("created", "2026-03-05"), ("correspondent", "4"), ("document_type", "7"),
+            ("storage_path", "8"), ("tags", "1"), ("tags", "2"), ("archive_serial_number", "17"),
+        ]
+        for (name, value) in fields { assert form.contains("name=\"$name\"\r\n\r\n$value\r\n") }
+    }
+}
+
+test "without patience an upload returns its task" {
+    provide {
+        std.sys.Clock.Test,
+        papercut.paperless.Api.Script([on_upload(), papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "pending", "null"))]),
+    } {
+        assert use_tool("upload_document", r#"{"filename":"a.txt","text":"hello","wait_seconds":0}"#) == r#"{"task_id":"t1","progress":"pending"}"#
+    }
+}
+
+test "a refused file is reported with the reason" {
+    provide {
+        std.sys.Clock.Test,
+        papercut.paperless.Api.Script([on_upload(), papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "failure", r#"{"duplicate_of":3}"#))]),
+    } {
+        assert use_tool("upload_document", r#"{"filename":"a.txt","text":"hello"}"#)
+            == r#"{"task_id":"t1","progress":"failed","failure":"it is a duplicate of document 3"}"#
+    }
+}
+
+test "bad files are refused before anything is sent" {
+    let cases: [(str, str)] = [
+        (r#"{"filename":"a.txt"}"#, "Invalid arguments: give exactly one of content_base64 and text."),
+        (r#"{"filename":"a.txt","text":"a","content_base64":"YQ=="}"#, "Invalid arguments: give exactly one of content_base64 and text."),
+        (r#"{"filename":"a.txt","content_base64":"***"}"#, "Invalid arguments: content_base64 is not valid standard base64."),
+        (r#"{"filename":"a.txt","text":""}"#, "Invalid arguments: the file is empty."),
+        (r#"{"filename":" ","text":"a"}"#, "Invalid arguments: filename must have from 1 to 200 bytes."),
+        (r#"{"filename":"../a.txt","text":"a"}"#, "Invalid arguments: filename must not contain a path."),
+        (r#"{"filename":"a\\b.txt","text":"a"}"#, "Invalid arguments: filename must not contain a path."),
+        (r#"{"filename":"a\nb.txt","text":"a"}"#, "Invalid arguments: filename must not contain control characters."),
+        (r#"{"filename":"a.txt","text":"a","wait_seconds":121}"#, "Invalid arguments: wait_seconds must be from 0 to 120."),
+    ]
+    provide { std.sys.Clock.Fixed, papercut.paperless.Api.Script([]) } {
+        for (arguments, expected) in cases { assert use_tool("upload_document", arguments) == "error: $expected" }
+    }
+}
+
+test "the size limit counts the file, not its encoding" {
+    let limited = Context { access: .Write, public_url: "", max_file_bytes: 1_048_576 }
+    let largest = "a".repeat(1_048_576)
+    provide {
+        std.sys.Clock.Fixed,
+        papercut.paperless.Api.Script([on_upload(), papercut.paperless.on_get("/api/tasks/?task_id=t1", task("t1", "pending", "null"))]),
+    } {
+        assert use_tool_in(limited, "upload_document", "{\"filename\":\"a.txt\",\"text\":\"${largest}a\"}")
+            == "error: That is larger than the 1 MB the operator allows (PAPERCUT_MAX_FILE_MB)."
+        assert use_tool_in(limited, "upload_document", "{\"filename\":\"a.txt\",\"text\":\"$largest\",\"wait_seconds\":0}")
+            == r#"{"task_id":"t1","progress":"pending"}"#
+    }
+}
