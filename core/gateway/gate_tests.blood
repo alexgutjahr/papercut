@@ -1,0 +1,62 @@
+namespace papercut.gateway
+
+const TOKEN: str = "0123456789abcdef0123"
+
+priv fn guarded() -> Gate { Gate { auth: .Bearer(TOKEN), allowed_origins: ["https://chat.example.com"] } }
+
+/// The headers of a request that gets in.
+fn good_headers() -> Headers { Headers { authorization: .Some("Bearer $TOKEN"), content_type: .Some("application/json") } }
+
+/// The status a gate turns a request away with, or 0 when it gets in.
+priv fn status(gate: Gate, h: Headers) -> u16 {
+    match gate.check(h) {
+        .Some(answer) => answer.status,
+        .None => 0,
+    }
+}
+
+test "only the exact token gets in" {
+    assert status(guarded(), good_headers()) == 0
+    assert status(guarded(), Headers { authorization: .Some("bearer  $TOKEN "), ..good_headers() }) == 0
+    assert status(guarded(), Headers { authorization: .None, ..good_headers() }) == 401
+    for wrong in ["", "Bearer", "Bearer ", TOKEN, "Basic $TOKEN", "Token $TOKEN", "Bearer ${TOKEN}0", "Bearer ${TOKEN[1..]}", "Bearer 0123456789ABCDEF0123"] {
+        assert status(guarded(), Headers { authorization: .Some(wrong.clone()), ..good_headers() }) == 401
+    }
+}
+
+test "an anonymous gate asks for no token but still checks origins" {
+    let gate = Gate { auth: .Anonymous, allowed_origins: [] }
+    assert status(gate, Headers { content_type: .Some("application/json") }) == 0
+    assert status(gate, Headers { content_type: .Some("application/json"), origin: .Some("https://evil.example") }) == 403
+}
+
+test "web pages get in only from this machine or the allow-list" {
+    for fine in ["http://localhost", "http://localhost:6274", "https://127.0.0.1:8443", "http://[::1]:3000", "https://Chat.example.com"] {
+        assert status(guarded(), Headers { origin: .Some(fine.clone()), ..good_headers() }) == 0
+    }
+    for foreign in [
+        "null", "", "https://evil.example", "http://localhost.evil.example", "http://localhost:80.evil.example",
+        "http://127.0.0.1.evil.example", "http://localhost:", "http://chat.example.com", "https://chat.example.com:444", "file://localhost",
+        "http://localhost/", "http://localhost?x", "http://localhost#x", "http://evil@localhost", "http://localhost:99999", "HTTP://localhost.evil",
+    ] {
+        assert status(guarded(), Headers { origin: .Some(foreign.clone()), ..good_headers() }) == 403
+    }
+}
+
+test "only JSON is accepted, which also rules out plain HTML forms" {
+    assert status(guarded(), Headers { content_type: .Some("Application/JSON; charset=utf-8"), ..good_headers() }) == 0
+    for wrong in ["text/plain", "application/x-www-form-urlencoded", "application/jsonp", ""] {
+        assert status(guarded(), Headers { content_type: .Some(wrong.clone()), ..good_headers() }) == 415
+    }
+    assert status(guarded(), Headers { content_type: .None, ..good_headers() }) == 415
+}
+
+test "a stranger learns nothing about origins or types" {
+    let h = Headers { authorization: .None, origin: .None, content_type: .Some("text/plain") }
+    assert status(guarded(), h) == 401
+}
+
+test "refusals are JSON-RPC errors without an id" {
+    assert refusal(401, -32600, "say \"please\"")
+        == Answer { status: 401, body: r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"say \"please\""}}"# }
+}

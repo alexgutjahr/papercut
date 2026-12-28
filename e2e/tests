@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# Uses every tool the way an agent does, against a real Paperless. `e2e/run` starts this script.
+#
+# Paperless ignores filters it does not know. So each search below has a different result when its
+# filter is left out, which catches a filter that was renamed or removed.
+set -euo pipefail
+
+mcp=http://papercut:8080/mcp
+paperless=http://paperless:8000/api
+failures=0
+result=
+
+# Sends the MCP message on standard input and prints the reply.
+send() {
+    curl --silent --show-error --max-time 90 --header "Authorization: Bearer $PAPERCUT_TOKEN" \
+        --header 'Content-Type: application/json' --header 'MCP-Protocol-Version: 2025-11-25' --data-binary @- "$mcp"
+}
+
+# Calls a tool and keeps its result: the structured one if there is one, otherwise all of it.
+call() { # tool, arguments
+    result=$(jq --arg tool "$1" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $tool, arguments: .}}' <<<"$2" |
+        send | jq '.result.structuredContent // .result // .')
+}
+
+# Checks the kept result against a jq condition.
+expect() { # description, condition
+    if jq --exit-status "$2" <<<"$result" >/dev/null 2>&1; then
+        echo "ok    $1"
+    else
+        echo "FAIL  $1"
+        echo "      expected $2, got: $(jq --compact-output . <<<"$result" | cut -c 1-600)"
+        failures=$((failures + 1))
+    fi
+}
+
+# Searches and checks which documents come back, by the letters they have below.
+finds() { # letters in order, arguments
+    call search_documents "$2"
+    expect "search $2 finds '$1'" "[.documents[].title[0:1]] | join(\"\") == \"$1\""
+}
+
+# The things papercut leaves to people: custom fields and inbox tags.
+setup() { # path, body
+    curl --silent --fail --show-error --output /dev/null --header "Authorization: Token $PAPERLESS_ADMIN_TOKEN" --json "$2" "$paperless/$1/"
+}
+
+page='BT /F1 18 Tf 20 40 Td (Electricity in March) Tj ET'
+pdf=$(printf '%s\n' '%PDF-1.4' '1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj' '2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj' \
+    '3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 100]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj' \
+    "4 0 obj<</Length ${#page}>>stream" "$page" 'endstream endobj' \
+    '5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj' 'trailer<</Size 6/Root 1 0 R>>' '%%EOF' | base64 --wrap 0)
+
+# --- Filling the archive. Three documents: Power bill, Lease and Garden note.
+
+setup custom_fields '{"name": "amount", "data_type": "monetary"}'
+setup custom_fields '{"name": "state", "data_type": "select", "extra_data": {"select_options": [{"label": "open"}, {"label": "paid"}]}}'
+setup custom_fields '{"name": "related", "data_type": "documentlink"}'
+
+call create_metadata '{"kind": "tag", "name": "finance"}'
+expect 'a tag is created' '.created and .name == "finance"'
+call create_metadata '{"kind": "tag", "name": "Finance"}'
+expect 'a tag that exists is reused' '.created == false'
+call create_metadata '{"kind": "tag", "name": "energy", "parent": "finance"}'
+expect 'a tag can have a parent' '.created'
+call create_metadata '{"kind": "correspondent", "name": "City Energy"}'
+expect 'a correspondent is created' '.created'
+call create_metadata '{"kind": "document_type", "name": "Invoice"}'
+expect 'a document type is created' '.created'
+call create_metadata '{"kind": "storage_path", "name": "By year", "path": "{{ created_year }}/{{ title }}"}'
+expect 'a storage path is created' '.created'
+
+call upload_document '{"filename": "Rechnung für März.pdf", "content_base64": "'"$pdf"'", "title": "Power bill",
+    "created": "2026-03-05", "tags": ["finance"], "correspondent": "City Energy", "document_type": "Invoice", "storage_path": "By year",
+    "archive_serial_number": 17, "wait_seconds": 60}'
+expect 'a PDF is uploaded and processed' '.progress == "done" and .document_id > 0'
+bill=$(jq .document_id <<<"$result")
+call upload_document '{"filename": "garden.txt", "text": "Plant the tulips in October.", "title": "Garden note", "created": "2024-05-05", "wait_seconds": 60}'
+expect 'plain text is uploaded' '.progress == "done"'
+garden=$(jq .document_id <<<"$result")
+setup tags '{"name": "inbox", "is_inbox_tag": true, "owner": null}'
+call upload_document '{"filename": "lease.txt", "text": "This lease covers the flat.", "title": "Lease", "created": "2025-07-01", "wait_seconds": 60}'
+expect 'a document reaches the inbox' '.progress == "done"'
+lease=$(jq .document_id <<<"$result")
+call upload_document '{"filename": "image.pdf", "content_base64": "AAAA", "wait_seconds": 60}'
+expect 'a broken file is reported' '.progress == "failed" and (.reason | length > 0)'
+call upload_document "$(jq --null-input '{filename: "big.txt", text: ("a" * 1048577)}')"
+expect 'a file above the limit is refused' '.isError and (.content[0].text | contains("1 MB"))'
+
+# --- Reading.
+
+call get_overview '{}'
+expect 'the overview counts everything' '.documents == 3 and .in_inbox == 1 and .inbox_tags == ["inbox"] and .tags == 3 and (.paperless_version | length > 0)'
+
+finds 'L' '{"text": "flat"}'
+finds 'P' '{"text": "electr"}'
+finds '' '{"text": "electricity tulips"}'
+finds 'G' '{"title": "garden"}'
+finds '' '{"title": "tulips"}'
+finds 'P' '{"query": "type:invoice AND created:[2026-01 to 2026-03]"}'
+finds 'L' '{"text": "the", "query": "created:2025"}'
+finds 'P' '{"tags": ["finance"]}'
+finds 'LG' '{"exclude_tags": ["finance"]}'
+finds 'P' '{"correspondent": "city energy"}'
+finds 'P' '{"document_type": "Invoice"}'
+finds 'P' '{"storage_path": "By year"}'
+finds 'P' '{"archive_serial_number": 17}'
+finds 'LG' '{"missing": ["correspondent"]}'
+finds 'LG' '{"missing": ["document_type"]}'
+finds 'LG' '{"missing": ["storage_path"]}'
+finds 'LG' '{"missing": ["archive_serial_number"]}'
+finds 'G' '{"missing": ["tags"]}'
+finds 'L' '{"in_inbox": true}'
+finds 'PG' '{"in_inbox": false}'
+finds 'P' '{"created_from": "2025-07-02"}'
+finds 'PL' '{"created_from": "2025-07-01"}'
+finds 'G' '{"created_to": "2025-06-30"}'
+finds '' "{\"added_from\": \"$(date --date '2 days' +%F)\"}"
+finds '' "{\"added_to\": \"$(date --date '2 days ago' +%F)\"}"
+finds 'PLG' '{}'
+finds 'GLP' '{"order": "created_oldest"}'
+finds 'LGP' '{"order": "added_newest"}'
+finds 'PGL' '{"order": "added_oldest"}'
+finds 'GLP' '{"order": "title"}'
+finds 'L' '{"limit": 1, "page": 2}'
+expect 'pages say what comes next' '.total == 3 and .next_page == 3'
+call search_documents "{\"similar_to\": $lease}"
+expect 'similar documents leave out the document itself' "[.documents[].id] | index($lease) == null"
+call search_documents '{"text": "flat"}'
+expect 'a hit shows the passage' '.documents[0].snippet | contains("covers the flat")'
+call search_documents '{"tags": ["no such tag"]}'
+expect 'an unknown tag is an error' '.isError and (.content[0].text | contains("no such tag"))'
+
+call get_document "{\"id\": $bill}"
+expect 'a document has names instead of IDs' \
+    '.correspondent == "City Energy" and .document_type == "Invoice" and .storage_path == "By year" and .tags == ["finance"] and .created == "2026-03-05"'
+expect 'the file name survives with its umlauts' '.original_file_name == "Rechnung für März.pdf"'
+expect 'the link points at the public address' ".url == \"https://docs.example.com/documents/$bill/details\""
+call get_document '{"id": 9999}'
+expect 'a missing document is an error' '.isError'
+call get_document_text "{\"id\": $garden, \"offset\": 6, \"limit\": 10}"
+expect 'text is read in parts' '.content[1].text == "the tulips" and (.content[0].text | contains("characters 6 to 16 of"))'
+call download_document "{\"id\": $bill}"
+expect 'the original file comes back unchanged' \
+    '.content[1].resource.mimeType == "application/pdf" and .content[1].resource.blob == "'"$pdf"'"'
+call download_document "{\"id\": $bill, \"original\": false}"
+expect 'the archived version is another PDF' '.content[1].resource.mimeType == "application/pdf" and (.content[1].resource.uri | endswith("/archived"))'
+call list_metadata '{"kind": "tag", "name_contains": "ENER"}'
+expect 'tags are listed with their parent' '.total == 1 and .entries[0].name == "energy" and .entries[0].parent_id > 0'
+call list_metadata '{"kind": "custom_field"}'
+expect 'select fields list their choices' '[.entries[] | select(.name == "state")][0].choices == ["open", "paid"]'
+call suggest_metadata "{\"id\": $bill}"
+expect 'suggestions are lists of names' '(.tags | type) == "array" and (.dates | type) == "array"'
+
+# --- Changing.
+
+call update_document "{\"id\": $bill, \"set_custom_fields\": [{\"field\": \"amount\", \"value\": \"EUR42.00\"}, {\"field\": \"state\", \"value\": \"Open\"}]}"
+expect 'custom fields are set by name and label' '[.custom_fields[] | .value] | sort == ["EUR42.00", "open"]'
+call update_document "{\"id\": $bill, \"set_custom_fields\": [{\"field\": \"state\", \"value\": \"paid\"}]}"
+expect 'changing one custom field keeps the other' '[.custom_fields[] | .value] | sort == ["EUR42.00", "paid"]'
+finds 'P' '{"custom_field_query": ["state", "exact", "paid"]}'
+finds '' '{"custom_field_query": ["state", "exact", "open"]}'
+finds 'LG' '{"custom_field_query": ["OR", [["state", "exact", "open"], ["state", "exists", false]]]}'
+call update_document "{\"id\": $bill, \"remove_custom_fields\": [\"amount\"], \"correspondent\": null, \"add_tags\": [\"energy\"], \"title\": \"Power bill (March)\"}"
+expect 'several changes happen at once' \
+    '.correspondent == null and .title == "Power bill (March)" and (.tags | sort == ["energy", "finance"]) and [.custom_fields[].name] == ["state"]'
+call update_document "{\"id\": $bill, \"created\": \"yesterday\"}"
+expect 'a bad date is refused' '.isError and (.content[0].text | contains("created"))'
+call update_document "{\"id\": $lease, \"add_tags\": [\"energy\"]}"
+expect 'a tag brings along the tags above it' '.tags | sort == ["energy", "finance", "inbox"]'
+call update_document "{\"id\": $lease, \"remove_tags\": [\"finance\"]}"
+expect 'and takes away the tags below it' '.tags == ["inbox"]'
+call update_documents "{\"ids\": [$garden, $lease], \"add_tags\": [\"energy\"], \"document_type\": \"Invoice\", \"correspondent\": \"City Energy\", \"storage_path\": \"By year\"}"
+expect 'many documents change together' '.done == ["tags", "correspondent", "document type", "storage path"] and .pending == [] and .failed == []'
+finds 'LG' '{"correspondent": "City Energy", "document_type": "Invoice", "storage_path": "By year", "tags": ["finance"]}'
+call update_documents "{\"ids\": [$garden, $lease], \"remove_tags\": [\"finance\"], \"correspondent\": null}"
+expect 'and change back' '.done == ["tags", "correspondent"]'
+call update_documents "{\"ids\": [$garden, $lease], \"remove_tags\": [\"finance\"], \"correspondent\": 9999, \"document_type\": \"Invoice\"}"
+expect 'a change that is refused does not stop the others' \
+    '.done == ["tags", "document type"] and [.failed[].change] == ["correspondent"] and (.failed[0].reason | contains("does not exist"))'
+finds 'P' '{"tags": ["finance"]}'
+finds 'P' '{"tags": ["energy"]}'
+call add_note "{\"id\": $lease, \"text\": \"Ends in June.\"}"
+expect 'a note is added' '[.notes[].text] == ["Ends in June."]'
+call upload_document '{"filename": "later.txt", "text": "Nobody waits for this one.", "wait_seconds": 0}'
+expect 'an upload can be left to finish on its own' '.task_id | length > 0'
+call get_task "$(jq '{task_id}' <<<"$result")"
+expect 'and be checked later' '.progress | IN("pending", "done")'
+call get_task '{"task_id": "00000000-0000-0000-0000-000000000000"}'
+expect 'an unknown task is an error' '.isError'
+
+# --- The trash.
+
+call update_document "{\"id\": $lease, \"set_custom_fields\": [{\"field\": \"related\", \"value\": [$garden]}]}"
+expect 'documents can be linked' "[.custom_fields[].value] == [[$garden]]"
+call trash_documents "{\"ids\": [$garden, 9999]}"
+expect 'each document has its own outcome' ".trashed == [$garden] and .failed[0].id == 9999"
+call list_trash '{}'
+expect 'the trash lists it' "[.documents[].id] == [$garden]"
+finds '' '{"text": "tulips"}'
+call update_document "{\"id\": $lease, \"title\": \"Lease (flat)\", \"set_custom_fields\": [{\"field\": \"amount\", \"value\": \"EUR900.00\"}]}"
+expect 'a link to a document in the trash is no obstacle' \
+    ".title == \"Lease (flat)\" and (.custom_fields | map({(.name): .value}) | add) == {amount: \"EUR900.00\", related: [$garden]}"
+call restore_documents "{\"ids\": [$garden]}"
+expect 'it comes back' ".restored == [$garden]"
+finds 'G' '{"title": "garden"}'
+
+# --- The endpoint itself.
+
+result=$(curl --silent --output /dev/null --write-out '%{http_code}' --json '{}' "$mcp")
+expect 'without a token there is no access' '. == 401'
+result=$(send <<<'{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}')
+expect 'all tools are listed' '.result.tools | length == 16'
+expect 'no reply contains the Paperless token' "tostring | contains(\"$PAPERLESS_TOKEN\") | not"
+
+if ((failures)); then
+    echo "$failures checks failed"
+    exit 1
+fi

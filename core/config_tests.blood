@@ -1,0 +1,127 @@
+namespace papercut
+
+const CLIENT_TOKEN: str = "0123456789abcdef0123"
+
+/// Reads settings from `pairs` alone: nothing from the machine running the test leaks in.
+priv fn load(transport: Transport, pairs: [(str, str)]) -> Result<Config, ConfigError> {
+    let map = std.sys.EnvMap.from(pairs) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move map), std.sys.MemFs } {
+        // The file a Docker secret would be mounted at.
+        std.sys.Fs.write("/token", b"from-a-file-0123456789\n") ?? ()
+        std.sys.Fs.write("/empty", b" \n") ?? ()
+        try Config.from_env(transport)
+    }
+}
+
+/// A working setup, plus one variable under test. A later pair wins over an earlier one.
+priv fn with(name: str, value: str) -> Result<Config, ConfigError> {
+    let pairs: Vec<(str, str)> = []
+    for (n, v) in [("PAPERLESS_URL", "http://paperless:8000"), ("PAPERLESS_TOKEN", "abc"), ("PAPERCUT_TOKEN", CLIENT_TOKEN)] {
+        if n != name { pairs.push((n.clone(), v.clone())) }
+    }
+    pairs.push((name.clone(), value.clone()))
+    load(.Http, pairs)
+}
+
+priv fn problem(name: str, value: str) -> str {
+    match with(name, value) {
+        .Ok(_) => "accepted",
+        .Err(e) => e.message(),
+    }
+}
+
+test "the smallest working setup is read-only" {
+    let c = load(.Http, [("PAPERLESS_URL", "http://paperless:8000/"), ("PAPERLESS_TOKEN", " abc\n"), ("PAPERCUT_TOKEN", CLIENT_TOKEN)])?
+    assert c.paperless_url == "http://paperless:8000"
+    assert c.paperless_token == "abc"
+    assert c.public_url == "http://paperless:8000"
+    assert c.access == Access.Read
+    assert c.client_auth == ClientAuth.Bearer(CLIENT_TOKEN)
+    assert c.port == 8080
+    assert c.max_file_bytes == 20_971_520
+    assert c.workers == 16
+    assert c.allowed_origins.is_empty()
+}
+
+test "required settings are named when they are missing or blank" {
+    assert problem("PAPERLESS_URL", " ") == "PAPERLESS_URL is required, such as http://paperless:8000"
+    assert problem("PAPERLESS_TOKEN", "") == "PAPERLESS_TOKEN is required: create one under My Profile in Paperless"
+    assert problem("PAPERCUT_TOKEN", "") == "PAPERCUT_TOKEN is required: it is the bearer token MCP clients send"
+}
+
+test "base URLs must be plain" {
+    let c = with("PAPERLESS_URL", "https://dms.example.com/paperless//")?
+    assert c.paperless_url == "https://dms.example.com/paperless"
+    assert problem("PAPERLESS_URL", "paperless:8000") == "PAPERLESS_URL must start with http:// or https://"
+    assert problem("PAPERLESS_URL", "http://") == "PAPERLESS_URL has no host"
+    for bad in ["http://user:secret@host", "http://host/?a=b", "http://host/#x", "http://ho st", "http://host:port", "http://host:99999"] {
+        assert problem("PAPERLESS_URL", bad) == "PAPERLESS_URL must be a plain base URL such as http://paperless:8000"
+    }
+}
+
+test "the public URL is only for links" {
+    let c = with("PAPERLESS_PUBLIC_URL", "https://docs.example.com/")?
+    assert c.public_url == "https://docs.example.com"
+    assert c.paperless_url == "http://paperless:8000"
+}
+
+test "secrets can come from files" {
+    let c = load(.Http, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc"), ("PAPERCUT_TOKEN_FILE", "/token")])?
+    assert c.client_auth == ClientAuth.Bearer("from-a-file-0123456789")
+    assert problem("PAPERCUT_TOKEN_FILE", "/token") == "PAPERCUT_TOKEN and PAPERCUT_TOKEN_FILE are both set; keep one"
+}
+
+test "a secret file that is missing or empty stops the start" {
+    let missing = load(.Http, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN_FILE", "/nowhere")])
+    let empty = load(.Http, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN_FILE", "/empty")])
+    let (.Err(a), .Err(b)) = (missing, empty) else { assert false; return }
+    assert a.message().starts_with("PAPERLESS_TOKEN_FILE cannot be read: ")
+    assert b.message() == "PAPERLESS_TOKEN_FILE points at an empty file"
+}
+
+test "tokens must fit in a header" {
+    assert problem("PAPERLESS_TOKEN", "abc def") == "PAPERLESS_TOKEN may only contain printable ASCII characters, without spaces"
+    assert problem("PAPERCUT_TOKEN", "0123456789abcdefü") == "PAPERCUT_TOKEN may only contain printable ASCII characters, without spaces"
+}
+
+test "the endpoint is never open by accident" {
+    assert problem("PAPERCUT_TOKEN", "too-short") == "PAPERCUT_TOKEN is shorter than 16 characters; try: openssl rand -hex 32"
+    assert problem("PAPERCUT_ALLOW_ANONYMOUS", "true") == "PAPERCUT_ALLOW_ANONYMOUS contradicts PAPERCUT_TOKEN; keep one"
+    assert problem("PAPERCUT_ALLOW_ANONYMOUS", "yes") == "PAPERCUT_ALLOW_ANONYMOUS must be true or false"
+    let c = load(.Http, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc"), ("PAPERCUT_ALLOW_ANONYMOUS", "true")])?
+    assert c.client_auth == .Anonymous
+}
+
+test "over stdio no client token is needed" {
+    let c = load(.Stdio, [("PAPERLESS_URL", "http://p"), ("PAPERLESS_TOKEN", "abc")])?
+    assert c.client_auth == .Anonymous
+}
+
+test "access levels include each other in order" {
+    for (text, level) in [("read", Access.Read), ("write", Access.Write), ("delete", Access.Delete)] {
+        let c = with("PAPERCUT_ACCESS", text)?
+        assert c.access == level
+    }
+    assert Access.Read < Access.Write && Access.Write < Access.Delete
+    assert problem("PAPERCUT_ACCESS", "admin") == "PAPERCUT_ACCESS must be read, write or delete"
+}
+
+test "numbers have limits" {
+    assert problem("PAPERCUT_PORT", "0") == "PAPERCUT_PORT must be a whole number from 1 to 65535"
+    assert problem("PAPERCUT_PORT", "http") == "PAPERCUT_PORT must be a whole number from 1 to 65535"
+    assert problem("PAPERCUT_MAX_FILE_MB", "201") == "PAPERCUT_MAX_FILE_MB must be a whole number from 1 to 200"
+    assert problem("PAPERCUT_WORKERS", "-1") == "PAPERCUT_WORKERS must be a whole number from 1 to 128"
+    let c = with("PAPERCUT_PORT", "65535")?
+    assert c.port == 65_535
+}
+
+test "origins are a list, compared in lower case" {
+    let c = with("PAPERCUT_ALLOWED_ORIGINS", "https://Chat.example.com, ,http://a:1")?
+    assert c.allowed_origins == ["https://chat.example.com", "http://a:1"]
+}
+
+test "no message repeats a secret" {
+    for name in ["PAPERLESS_TOKEN", "PAPERCUT_TOKEN"] {
+        for secret in ["hunter2 hunter2 hunter2", "hunter2"] { assert !problem(name, secret).contains("hunter2") }
+    }
+}

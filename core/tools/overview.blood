@@ -1,0 +1,85 @@
+namespace papercut.tools
+
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct GetOverviewArgs {}
+
+@derive(std.Json, std.JsonSchema)
+pub struct Overview {
+    /// The Paperless-ngx release behind this server.
+    pub paperless_version: str
+    /// What this server may do: read, write or delete.
+    pub access: str
+    pub documents: u64
+    /// Documents waiting in the inbox; absent when no tag marks an inbox.
+    @std.Json(omit_empty: true)
+    pub in_inbox: Option<u64>
+    /// The tags that mark a document as being in the inbox.
+    pub inbox_tags: Vec<str>
+    pub tags: u64
+    pub correspondents: u64
+    pub document_types: u64
+    pub storage_paths: u64
+}
+
+@derive(std.Json)
+priv struct Statistics {
+    priv documents_total: u64
+    priv documents_inbox: Option<u64>
+    priv inbox_tags: Option<Vec<u64>>
+    priv tag_count: u64
+    priv correspondent_count: u64
+    priv document_type_count: u64
+    priv storage_path_count: u64
+}
+
+pub fn get_overview(context: Context) -> Overview needs { paperless.Api } fails { paperless.Error } {
+    let path = "/api/statistics/"
+    let reply = paperless.request(paperless.Call { path: path.clone() })?
+    let numbers = paperless.decode<Statistics>(path, reply)?
+    Overview {
+        paperless_version: reply.version.clone(),
+        access: context.access.name(),
+        documents: numbers.documents_total,
+        in_inbox: numbers.documents_inbox,
+        inbox_tags: look_up(.Tag, numbers.inbox_tags.clone() ?? [])?,
+        tags: numbers.tag_count,
+        correspondents: numbers.correspondent_count,
+        document_types: numbers.document_type_count,
+        storage_paths: numbers.storage_path_count,
+    }
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct GetTaskArgs {
+    /// The task_id returned by upload_document or update_documents.
+    pub task_id: str
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct TaskReport {
+    pub task_id: str
+    pub progress: paperless.Progress
+    /// The new document, once an upload is done.
+    @std.Json(omit_empty: true)
+    pub document_id: Option<u64>
+    /// Why the task failed, or why an upload is done without a new document, for example because
+    /// Paperless split the file.
+    @std.Json(omit_empty: true)
+    pub reason: Option<str>
+}
+
+priv fn get_task(args: GetTaskArgs) -> TaskReport needs { paperless.Api } fails { paperless.Error, Invalid } {
+    task_report(paperless.get_task(filled("task_id", args.task_id)?)?)
+}
+
+priv fn task_report(task: paperless.Task) -> TaskReport {
+    let progress = task.progress()
+    let (document_id, remark): (Option<u64>, Option<str>) = match task.result_data {
+        .Some(outcome) => (outcome.document_id, outcome.reason.clone()),
+        .None => (.None, .None),
+    }
+    let reason: Option<str> = if progress == .Failed { .Some(task.failure()) } else { remark }
+    TaskReport { task_id: task.task_id.clone(), progress, document_id, reason }
+}

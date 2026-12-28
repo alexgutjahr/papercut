@@ -1,0 +1,30 @@
+namespace paperless
+
+test "values are percent-encoded, so they cannot add parameters" {
+    let q = Query.new()
+    q.set(.Text, "a&page=9 100% für #1+2")
+    q.set_number(.Page, 2)
+    assert q.text() == "text=a%26page%3D9%20100%25%20f%C3%BCr%20%231%2B2&page=2"
+}
+
+test "an empty list adds nothing" {
+    let q = Query.new()
+    q.set_ids(.TagsAll, [])
+    assert q.text() == ""
+    q.set(.CreatedFrom, "2026-01-31")
+    q.set_ids(.TagsAll, [3, 1, 2])
+    q.set_flag(.IsInInbox, false)
+    assert q.text() == "created__date__gte=2026-01-31&tags__id__all=3%2C1%2C2&is_in_inbox=false"
+}
+
+test "any value survives the trip through a query string" {
+    verify.property(seed: 20_260, trials: 300) { mut t =>
+        let value = ""
+        for _ in 0..t.pick(12) { value.push(["&", "=", "%", "+", " ", "ü", "€", "a", "/", "?", "#", "\n"][t.pick(12)]) }
+        let q = Query.new()
+        q.set(.Text, value)
+        let decoded = ""
+        let encoded = q.text()
+        (try std.url.decode_segment(encoded[5..], mut decoded)) is .Ok(_) && decoded == value
+    }
+}

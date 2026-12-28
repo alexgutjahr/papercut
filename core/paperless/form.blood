@@ -1,0 +1,50 @@
+namespace paperless
+
+/// A `multipart/form-data` body.
+@derive(Eq, Show)
+pub struct Form {
+    /// The bare boundary; `Content-Type` is `multipart/form-data; boundary=<this>`.
+    pub boundary: str
+    pub bytes: Vec<u8>
+}
+
+/// Collects the parts of a [[Form]].
+pub struct Form.Builder {
+    priv boundary: str
+    priv out: std.bytes.Bytes
+}
+
+/// Starts a form around `payload`, the only part whose bytes the caller does not control.
+///
+/// The boundary is derived from the payload's hash. It is the same on every run, and a payload
+/// cannot contain it except by holding its own hash.
+pub fn Form.builder(payload: [u8]) -> Form.Builder {
+    let digest = std.hash.blake3(payload)
+    let boundary = "papercut-"
+    std.enc.push_hex(mut boundary, digest, 16)
+    Form.Builder { boundary, out: std.bytes.Bytes.new() }
+}
+
+pub fn Form.Builder.text(mut b: Form.Builder, name: str, value: str) {
+    b.out.push_str("--${b.boundary}\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n")
+    b.out.push_str(value)
+    b.out.push_str("\r\n")
+}
+
+pub fn Form.Builder.file(mut b: Form.Builder, name: str, filename: str, content: [u8]) {
+    b.out.push_str("--${b.boundary}\r\nContent-Disposition: form-data; name=\"$name\"; filename=\"${escape_filename(filename)}\"\r\n")
+    b.out.push_str("Content-Type: application/octet-stream\r\n\r\n")
+    b.out.push_bytes(content)
+    b.out.push_str("\r\n")
+}
+
+pub fn Form.Builder.finish(move b: Form.Builder) -> Form {
+    let Form.Builder { boundary, out } = move b
+    out.push_str("--$boundary--\r\n")
+    Form { boundary, bytes: out.into_vec() }
+}
+
+/// Escapes the characters that could end the quoted file name, the way browsers do.
+priv fn escape_filename(name: str) -> str {
+    name.replace("\"", "%22").replace("\r", "%0D").replace("\n", "%0A")
+}

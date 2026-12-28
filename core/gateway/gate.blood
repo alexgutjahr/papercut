@@ -1,0 +1,86 @@
+/// MCP over HTTP: who may talk to the endpoint, and what each message must look like.
+namespace papercut.gateway
+
+/// The path MCP clients connect to.
+pub const ENDPOINT: str = "/mcp"
+
+/// The request headers that decide anything here.
+pub struct Headers {
+    pub authorization: Option<str> = .None
+    pub origin: Option<str> = .None
+    pub content_type: Option<str> = .None
+    pub protocol_version: Option<str> = .None
+    pub method: Option<str> = .None
+    pub name: Option<str> = .None
+}
+
+/// One HTTP response. An empty body has no content type.
+@derive(Eq, Show)
+pub struct Answer {
+    pub status: u16
+    pub body: str = ""
+}
+
+/// The rules every request has to pass before its body is read.
+pub struct Gate {
+    pub auth: papercut.ClientAuth
+    /// Lower-case origins of web pages that may call the endpoint, besides pages on this machine.
+    pub allowed_origins: Vec<str>
+}
+
+/// `None` lets the request in; otherwise the answer that turns it away.
+pub fn Gate.check(g: Gate, h: Headers) -> Option<Answer> {
+    if h.origin is .Some(origin) && !g.allows_origin(origin) {
+        return .Some(refusal(403, jsonrpc.ERR_INVALID_REQUEST, "this origin may not call the endpoint; the operator can add it to PAPERCUT_ALLOWED_ORIGINS"))
+    }
+    if !g.allows_client(h.authorization) {
+        return .Some(refusal(401, jsonrpc.ERR_INVALID_REQUEST, "a valid bearer token is required"))
+    }
+    if !is_json(h.content_type) {
+        return .Some(refusal(415, jsonrpc.ERR_INVALID_REQUEST, "the request body must be application/json"))
+    }
+    .None
+}
+
+/// Browsers always send `Origin` with a POST, so checking it keeps other web pages out even when
+/// DNS rebinding makes this server look like their own host.
+priv fn Gate.allows_origin(g: Gate, origin: str) -> bool {
+    let wanted = origin.trim().lower()
+    g.allowed_origins.contains(wanted) || is_loopback_origin(wanted)
+}
+
+priv fn is_loopback_origin(origin: str) -> bool {
+    let url = std.url.parse_view(origin) ?? return false
+    let is_local = url.host == "localhost" || url.host == "127.0.0.1" || url.host == "[::1]"
+    let port = if url.port is .Some(number) { ":$number" } else { "" }
+    // An origin is a scheme, a host and a port. Rebuilding it refuses everything else a URL can hold.
+    is_local && (url.scheme == "http" || url.scheme == "https") && origin == "${url.scheme}://${url.host}$port"
+}
+
+priv fn Gate.allows_client(g: Gate, authorization: Option<str>) -> bool {
+    match g.auth {
+        .Anonymous => true,
+        .Bearer(token) => {
+            let .Some(value) = authorization else { return false }
+            if value.len() < 7 || !std.bytes.eq_ignore_ascii_case(value, 0, 7, "Bearer ") { return false }
+            // Comparing digests keeps the time independent of the token's content and length.
+            std.crypto.ct_eq(std.hash.blake3(value[7..].trim()), std.hash.blake3(token))
+        },
+    }
+}
+
+priv fn is_json(content_type: Option<str>) -> bool {
+    let .Some(value) = content_type else { return false }
+    value.split(";")[0].trim().lower() == "application/json"
+}
+
+/// A JSON-RPC error that answers no particular request, so it has no `id`.
+@derive(std.Json)
+priv struct Refusal {
+    priv jsonrpc: str = "2.0"
+    priv error: jsonrpc.RpcError
+}
+
+priv fn refusal(status: u16, code: i32, message: str) -> Answer {
+    Answer { status, body: std.json.encode(Refusal { error: jsonrpc.RpcError.new(code, message.clone()) }) }
+}

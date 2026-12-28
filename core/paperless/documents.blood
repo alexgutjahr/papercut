@@ -1,0 +1,116 @@
+namespace paperless
+
+/// The document fields a result list needs. Asking for them by name keeps the full OCR text of
+/// every hit out of the reply.
+priv const SUMMARY_FIELDS: str = "id,title,created,added,correspondent,document_type,storage_path,tags,archive_serial_number,page_count"
+
+/// A document as listed by a search.
+@derive(std.Json)
+pub struct Summary {
+    pub id: u64
+    pub title: str
+    pub created: Option<str>
+    pub added: Option<str>
+    pub correspondent: Option<u64>
+    pub document_type: Option<u64>
+    pub storage_path: Option<u64>
+    pub tags: Vec<u64>
+    pub archive_serial_number: Option<u64>
+    pub page_count: Option<u64>
+    /// Present on full-text hits only.
+    @std.Json(rename: "__search_hit__")
+    pub hit: Option<Hit>
+}
+
+@derive(std.Json)
+pub struct Hit {
+    /// The matching passage, with `<b>` around the matched words.
+    pub highlights: Option<str>
+}
+
+@derive(std.Json)
+pub struct Document {
+    pub id: u64
+    pub title: str
+    pub created: Option<str>
+    pub added: Option<str>
+    pub modified: Option<str>
+    pub correspondent: Option<u64>
+    pub document_type: Option<u64>
+    pub storage_path: Option<u64>
+    pub tags: Vec<u64>
+    pub archive_serial_number: Option<u64>
+    pub original_file_name: Option<str>
+    pub mime_type: Option<str>
+    pub page_count: Option<u64>
+    pub user_can_change: bool = true
+    pub notes: Vec<Note> = []
+    pub custom_fields: Vec<FieldValue> = []
+    pub content: str = ""
+}
+
+@derive(std.Json)
+pub struct Note {
+    pub id: u64
+    pub note: str
+    pub created: Option<str>
+    pub user: Option<Note.Author>
+}
+
+@derive(std.Json)
+pub struct Note.Author {
+    pub username: str = ""
+}
+
+/// The value one document holds for one custom field.
+@derive(Eq, Show, std.Json)
+pub struct FieldValue {
+    /// The custom field's ID.
+    pub field: u64
+    pub value: std.json.Value
+}
+
+/// The definition of a custom field.
+@derive(std.Json)
+pub struct CustomField {
+    pub id: u64
+    pub name: str
+    pub data_type: str
+    pub extra_data: Option<CustomField.Extra>
+}
+
+@derive(std.Json)
+pub struct CustomField.Extra {
+    pub select_options: Option<Vec<CustomField.Choice>>
+}
+
+/// One choice of a `select` field. Documents store the ID; people see the label.
+@derive(std.Json)
+pub struct CustomField.Choice {
+    pub id: str
+    pub label: str
+}
+
+pub fn document_path(id: u64) -> str { "/api/documents/$id/" }
+
+/// Lists documents matching `query`, which must not set `fields` itself.
+pub fn list_documents(move query: Query) -> Page<Summary> needs { Api } fails { Error } {
+    query.set(.Fields, SUMMARY_FIELDS)
+    fetch(Call.get("/api/documents/", query))?
+}
+
+pub fn get_document(id: u64) -> Document needs { Api } fails { Error } {
+    fetch(Call { path: document_path(id) })?
+}
+
+/// Every custom field definition the Paperless user may see.
+pub fn custom_fields() -> Vec<CustomField> needs { Api } fails { Error } {
+    let query = Query.new()
+    query.set_number(.PageSize, 1000)
+    fetch<Page<CustomField>>(Call.get(Kind.CustomField.path(), query))?.results
+}
+
+/// The choices of a `select` field; empty for every other type.
+pub fn choices_in(extra: Option<CustomField.Extra>) -> Vec<CustomField.Choice> {
+    extra.clone().and_then({ move data => data.select_options }) ?? []
+}

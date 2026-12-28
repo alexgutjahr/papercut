@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Development tasks. They run in containers, so Docker is the only thing to install.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+usage() {
+    cat <<'USAGE'
+Usage: ./dev <task>
+
+    check       Everything a change has to pass: formatting, linters, unit tests, docs
+    fmt         Format every file that has a formatter
+    docs        Regenerate docs/tools.md from the tool definitions
+    test [..]   Run the unit tests, or `blood test` with the given arguments
+    e2e         Test the server image against a real Paperless-ngx and the MCP conformance suite
+    build       Build the server image as papercut:dev
+    hooks       Run `./dev check` before every commit from now on
+    shell       Open a shell with the compiler and all linters
+USAGE
+}
+
+# Runs a command in the toolbox image, which has the compiler and all linters.
+in_toolbox() {
+    docker image inspect papercut-toolbox >/dev/null 2>&1 || echo 'Building the toolbox image. This takes a few minutes the first time.' >&2
+    docker build --quiet --target toolbox --tag papercut-toolbox . >/dev/null
+    local terminal=false
+    if [[ -t 0 && -t 1 ]]; then terminal=true; fi
+    docker run --rm --init --interactive --tty="$terminal" --user "$(id -u):$(id -g)" \
+        --volume "$PWD:/repo" --volume papercut-cache:/cache papercut-toolbox "$@"
+}
+
+# --- The checks. Each one is a function, so that `check` can run them side by side.
+
+blood_code() {
+    local findings
+    blood pkg fetch
+    blood --frozen check
+    # `blood lint` succeeds when it only has advice to give. Here advice counts too.
+    findings=$(blood --frozen lint --dead)
+    echo "$findings"
+    [[ $findings == 'ok: 0 lint findings'* ]]
+    blood --frozen test
+    tool_docs | diff --unified docs/tools.md - || {
+        echo 'docs/tools.md is out of date. Run: ./dev docs'
+        return 1
+    }
+}
+formatting() { dprint check && shfmt --diff .; }
+whitespace() { editorconfig-checker; }
+shell_scripts() { shfmt --find . | xargs shellcheck; }
+dockerfiles() { find . -name Dockerfile -exec hadolint {} +; }
+workflows() { actionlint && zizmor --quiet --offline .github; }
+spelling() { typos; }
+secrets() { gitleaks git --no-banner --redact && gitleaks git --no-banner --redact --staged; }
+links() { lychee --offline --no-progress --include-fragments ./*.md docs; }
+
+checks=(blood_code formatting whitespace shell_scripts dockerfiles workflows spelling secrets links)
+
+# Runs all checks at the same time and prints the output of those that fail.
+run_check() {
+    local logs name failed=0
+    local -A jobs
+    logs=$(mktemp -d)
+    for name in "${checks[@]}"; do
+        "$name" >"$logs/$name" 2>&1 &
+        jobs[$name]=$!
+    done
+    for name in "${checks[@]}"; do
+        if wait "${jobs[$name]}"; then
+            echo "ok    $name"
+        else
+            echo "FAIL  $name"
+            sed 's/^/      /' "$logs/$name"
+            failed=1
+        fi
+    done
+    return "$failed"
+}
+
+# ---
+
+tool_docs() { blood --frozen run papercut_server.main -- tool-docs | dprint fmt --stdin docs/tools.md; }
+
+run_docs() {
+    local text
+    blood pkg fetch
+    text=$(tool_docs)
+    printf '%s\n' "$text" >docs/tools.md
+}
+
+run_fmt() {
+    dprint fmt
+    shfmt --write .
+}
+
+run_test() {
+    blood pkg fetch
+    blood --frozen test "$@"
+}
+
+task=${1:-help}
+if (($#)); then shift; fi
+case "$task" in
+    check | fmt | docs | test)
+        if [[ -n ${IN_TOOLBOX:-} ]]; then "run_$task" "$@"; else in_toolbox ./dev "$task" "$@"; fi
+        ;;
+    shell) in_toolbox bash ;;
+    build) docker build --tag papercut:dev . ;;
+    e2e) e2e/run ;;
+    hooks) git config core.hooksPath .githooks ;;
+    help | --help) usage ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac

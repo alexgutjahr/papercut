@@ -1,0 +1,19 @@
+namespace paperless
+
+test "a success reply with an error member is a rejection" {
+    provide { Api.Script([on_get("/api/tasks/", r#"{"error":"the queue is down"}"#)]) } {
+        assert (try fetch<Queued>(Call { path: "/api/tasks/" })).err() == Option.Some(Error.Rejected("the queue is down"))
+    }
+}
+
+test "a success reply of the wrong shape is reported without its content" {
+    provide { Api.Script([on_get("/api/tasks/", r#"{"count":1,"secret":"do not repeat"}"#)]) } {
+        assert (try fetch<Queued>(Call { path: "/api/tasks/" })).err() == Option.Some(Error.Unexpected("the reply to /api/tasks/ does not have the expected shape"))
+    }
+}
+
+test "fields added by newer Paperless releases are ignored" {
+    provide { Api.Script([on_get("/api/x/", r#"{"task_id":"t","invented_later":{"a":[1]}}"#)]) } {
+        assert fetch<Queued>(Call { path: "/api/x/" })?.task_id == "t"
+    }
+}

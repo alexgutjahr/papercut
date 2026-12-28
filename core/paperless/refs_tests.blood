@@ -1,0 +1,47 @@
+namespace paperless
+
+test "in JSON a number is an ID and a string is a name" {
+    assert std.json.decode<Ref>("7")? == Ref.Id(7)
+    assert std.json.decode<Ref>("\"2024\"")? == Ref.Name("2024")
+    assert std.json.encode<Ref>(.Id(7)) == "7"
+    assert std.json.encode<Ref>(.Name("a \"b\"")) == r#""a \"b\"""#
+    assert std.json.decode<Ref>("\" tax \"")? == Ref.Name("tax")
+    for wrong in ["-1", "0", "1.5", "true", "null", "[1]", "\"\"", "\"  \""] {
+        let .Err(problem) = try std.json.decode<Ref>(wrong) else { assert false; return }
+        assert problem.expected == "an ID (number) or a name (string)"
+    }
+}
+
+test "IDs are used as they are" {
+    provide { Api.Script([]) } { assert resolve(.Tag, .Id(5))? == 5 }
+}
+
+test "names are looked up in the right list" {
+    provide { Api.Script([on_get("/api/document_types/?name__iexact=Tax%20%26%20law", r#"{"count":1,"next":null,"results":[{"id":3,"name":"tax & law"}]}"#)]) } {
+        assert resolve(.DocumentType, .Name("Tax & law"))? == 3
+    }
+}
+
+test "an unknown name is an error, not an empty filter" {
+    provide { Api.Script([on_get("/api/correspondents/?name__iexact=Acme", r#"{"count":0,"next":null,"results":[]}"#)]) } {
+        assert (try resolve(.Correspondent, .Name("Acme"))) == Result.Err(Error.UnknownName { kind: .Correspondent, name: "Acme" })
+    }
+}
+
+test "among names that differ only in case the exact one wins" {
+    let both = r#"{"count":2,"next":null,"results":[{"id":1,"name":"ACME"},{"id":2,"name":"Acme"}]}"#
+    provide { Api.Script([on_get("/api/tags/?name__iexact=Acme", both), on_get("/api/tags/?name__iexact=acme", both)]) } {
+        assert resolve(.Tag, .Name("Acme"))? == 2
+        assert (try resolve(.Tag, .Name("acme"))) == Result.Err(Error.AmbiguousName { kind: .Tag, name: "acme", ids: [1, 2] })
+    }
+}
+
+test "a list resolves in order and without duplicates" {
+    provide { Api.Script([on_get("/api/tags/?name__iexact=tax", r#"{"count":1,"next":null,"results":[{"id":9,"name":"tax"}]}"#)]) } {
+        assert resolve_all(.Tag, [.Id(4), .Name("tax"), .Id(4), .Id(9)])? == [4, 9]
+    }
+}
+
+test "no request is made to name nothing" {
+    provide { Api.Script([]) } { assert names_of(.Tag, [])?.len() == 0 }
+}

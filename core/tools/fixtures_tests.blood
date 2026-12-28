@@ -1,0 +1,82 @@
+/// Replies recorded from Paperless-ngx 3.6.3, shortened, and helpers to use them.
+namespace papercut.tools
+
+const DOCUMENT: str = r#"{"id":1,"correspondent":4,"document_type":null,"storage_path":null,"title":"Invoice","content":"Invoice 2026-001\nAcme GmbH","tags":[1,2],"created":"2026-12-28","created_date":"2026-12-28","modified":"2026-12-28T10:42:45.294368Z","added":"2026-12-28T10:42:02.763996Z","deleted_at":null,"archive_serial_number":null,"original_file_name":"invoice.txt","archived_file_name":null,"duplicate_documents":[],"owner":2,"user_can_change":true,"is_shared_by_requester":false,"notes":[{"id":1,"note":"checked","format":"plain","created":"2026-12-28T10:42:45.224829Z","user":{"id":2,"username":"admin","first_name":"","last_name":""}}],"custom_fields":[{"value":"drF92d9uXSN9IXg8","field":2},{"value":"EUR119.00","field":1}],"page_count":null,"mime_type":"text/plain","root_document":null,"versions":[]}"#
+const TAGS: str = r#"{"count":2,"next":null,"previous":null,"results":[{"id":1,"slug":"finance","name":"finance","document_count":3,"parent":null,"children":[],"is_inbox_tag":true},{"id":2,"slug":"tax","name":"tax","document_count":2,"parent":1,"children":[],"is_inbox_tag":false}]}"#
+const CORRESPONDENTS: str = r#"{"count":1,"next":null,"previous":null,"results":[{"id":4,"slug":"acme","name":"Acme","document_count":1}]}"#
+const FIELDS: str = r#"{"count":2,"next":null,"previous":null,"results":[{"id":1,"name":"amount","data_type":"monetary","extra_data":null,"document_count":1},{"id":2,"name":"state","data_type":"select","extra_data":{"select_options":[{"label":"open","id":"drF92d9uXSN9IXg8"},{"label":"paid","id":"UyIuND17EKlWZz8p"}]},"document_count":1}]}"#
+const NOTHING: str = r#"{"count":0,"next":null,"previous":null,"results":[]}"#
+
+/// The part of a document list request that keeps the text of every hit out of the reply.
+const LISTED: str = "fields=id%2Ctitle%2Ccreated%2Cadded%2Ccorrespondent%2Cdocument_type%2Cstorage_path%2Ctags%2Carchive_serial_number%2Cpage_count"
+
+fn everything_allowed() -> Context {
+    Context { access: .Delete, public_url: "https://docs.example.com", max_file_bytes: 1_048_576 }
+}
+
+/// A list reply with one entry, as a lookup by name gets it.
+fn found(id: u64, name: str) -> str { "{\"count\":1,\"next\":null,\"results\":[{\"id\":$id,\"name\":\"$name\"}]}" }
+
+/// The requests that turn [[DOCUMENT]]'s IDs into names.
+fn naming_requests() -> Vec<paperless.Step> {
+    [
+        paperless.on_get("/api/tags/?id__in=1%2C2&page_size=2", TAGS),
+        paperless.on_get("/api/correspondents/?id__in=4&page_size=1", CORRESPONDENTS),
+        paperless.on_get("/api/custom_fields/?page_size=1000", FIELDS),
+    ]
+}
+
+/// `first`, then the requests of [[naming_requests]].
+fn then_naming(move first: Vec<paperless.Step>) -> Vec<paperless.Step> {
+    for step in move naming_requests() { first.push(step) }
+    first
+}
+
+/// What a tool answers while Paperless follows `steps`.
+fn answer(steps: [paperless.Step], name: str, arguments: str) -> str fails { paperless.MissingRequests } {
+    provide { std.sys.Clock.Test, paperless.Api.Script([step.clone() for step in steps]) } { use_tool(name, arguments) }
+}
+
+/// Runs a tool the way an agent does, with JSON in and out. Errors come back as `error: ..`.
+fn use_tool(name: str, arguments: str) -> str needs { paperless.Api, std.sys.Clock } {
+    use_tool_in(everything_allowed(), name, arguments)
+}
+
+fn use_tool_in(context: Context, name: str, arguments: str) -> str needs { paperless.Api, std.sys.Clock } {
+    let result = call(name, arguments.clone(), context)
+    if Tool.from_name(name) is .Some(tool) && !(result.status is .Error) { assert fits_schemas(tool, arguments, result) }
+    let text = ""
+    for part in result.content {
+        if !text.is_empty() { text.push(" | ") }
+        text.push(match part {
+            .Text(t) => t.clone(),
+            .Image { data_base64, mime_type } => "image $mime_type $data_base64",
+            .Resource(.Text { uri, mime_type, text: body }) => "text $uri ${mime_type ?? "-"} $body",
+            .Resource(.Blob { uri, mime_type, blob_base64 }) => "blob $uri ${mime_type ?? "-"} $blob_base64",
+            _ => "?",
+        })
+    }
+    if result.status is .Error { "error: $text" } else { text }
+}
+
+/// Whether a successful call agrees with the schemas agents get for the tool.
+priv fn fits_schemas(tool: Tool, arguments: str, result: mcp.Tool.Result) -> bool {
+    if !fits(tool.input_schema(), arguments) { return false }
+    match (tool.output(), result.structured) {
+        (.Data(schema), .Some(content)) => fits(schema, content.as_str()),
+        (.Content(_), .None) => true,
+        _ => false,
+    }
+}
+
+/// Whether the object in `json` has only members `schema` lists, and all it requires. The compiler
+/// derives what is inside them together with the schema, so only this level can disagree.
+priv fn fits(schema: std.json.Value, json: str) -> bool {
+    let object = std.json.Value.parse(json) ?? return false
+    let std.json.Value.Object { keys, .. } = object else { return false }
+    let known = schema.get("properties") ?? return false
+    for i in 0..keys.len() { if known.get_view(keys.get(i)) is .None { return false } }
+    let required = schema.get("required") ?? return true
+    for i in 0..required.len() { if object.get_view((required.at(i) ?? .Null).as_str() ?? "") is .None { return false } }
+    true
+}

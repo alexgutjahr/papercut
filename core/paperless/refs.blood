@@ -1,0 +1,137 @@
+namespace paperless
+
+/// A kind of metadata: something documents refer to by ID and people know by name.
+@derive(Copy, Eq, Show, std.Name, std.Json, std.JsonSchema)
+@std.Json(rename_all: "snake_case")
+pub enum Kind {
+    Tag
+    Correspondent
+    DocumentType
+    StoragePath
+    CustomField
+}
+
+pub fn Kind.path(k: Kind) -> str {
+    match k {
+        .Tag => "/api/tags/",
+        .Correspondent => "/api/correspondents/",
+        .DocumentType => "/api/document_types/",
+        .StoragePath => "/api/storage_paths/",
+        .CustomField => "/api/custom_fields/",
+    }
+}
+
+/// The kind in words, for messages: `document type`.
+pub fn Kind.label(k: Kind) -> str { k.name().replace("_", " ") }
+
+/// How a caller points at a named object: by ID or by name.
+///
+/// In JSON a number is an ID and a string is a name, so a tag called "2024" is never taken for
+/// ID 2024. Names match exactly, ignoring case.
+@derive(Eq, Show)
+pub enum Ref {
+    Id { id: u64 }
+    Name { name: str }
+}
+
+priv const REF_FORM: str = "an ID (number) or a name (string)"
+
+impl std.Json for Ref {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Id(id) => std.Json.to_json(id, mut out, mut at),
+            .Name(name) => std.Json.to_json(name, mut out, mut at),
+        }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        if start < bytes.len() && bytes[start] == '"' {
+            let name = std.Json.from_json_at<str>(bytes, mut at, depth)?.trim()
+            // Paperless ignores a filter without a value, so an empty name would match everything.
+            if name.is_empty() { fail std.json.Bad { at: start, expected: REF_FORM, found: .Str } }
+            return .Name(name)
+        }
+        let id = std.Json.from_json_at<u64>(bytes, mut at, depth) catch {
+            std.json.Bad { at: bad_at, found, .. } => fail std.json.Bad { at: bad_at, expected: REF_FORM, found },
+        }
+        if id == 0 { fail std.json.Bad { at: start, expected: REF_FORM, found: .Number } }
+        .Id(id)
+    }
+
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: REF_FORM, found: .Missing } }
+}
+
+impl std.JsonSchema for Ref {
+    fn json_schema() -> std.json.Value {
+        std.json.Value.parse(r#"{"anyOf":[{"type":"string","minLength":1},{"type":"integer","minimum":1}]}"#) ?? .Null
+    }
+}
+
+/// One page of a Paperless list.
+@derive(std.Json)
+pub struct Page<T> {
+    pub count: u64
+    pub next: Option<str>
+    pub results: Vec<T>
+}
+
+/// What every kind of metadata has.
+@derive(std.Json)
+pub struct Named {
+    pub id: u64
+    pub name: str
+}
+
+/// The names behind `ids`. What the Paperless user may not see has no entry, be it a single object or
+/// all of its kind.
+pub fn names_of(kind: Kind, ids: [u64]) -> Map<u64, str> needs { Api } fails { Error } {
+    let names: Map<u64, str> = Map.new()
+    let distinct: Vec<u64> = []
+    for id in ids { if !distinct.contains(id) { distinct.push(id) } }
+    if distinct.is_empty() { return names }
+    let query = Query.new()
+    query.set_ids(.IdIn, distinct)
+    query.set_number(.PageSize, distinct.len())
+    let page = fetch<Page<Named>>(Call.get(kind.path(), query)) catch {
+        Error.Forbidden(_) => return names,
+        problem => fail problem,
+    }
+    for item in page.results { names.insert(item.id, item.name.clone()) }
+    names
+}
+
+/// The ID behind `target`.
+pub fn resolve(kind: Kind, target: Ref) -> u64 needs { Api } fails { Error } {
+    let wanted = match target {
+        .Id(id) => return id,
+        .Name(name) => name,
+    }
+    let query = Query.new()
+    query.set(.NameIs, wanted)
+    choose(kind, wanted, fetch<Page<Named>>(Call.get(kind.path(), query))?.results)?
+}
+
+/// The ID behind the name `wanted`, given everything that has this name in some case. Names are
+/// unique per owner and case-sensitive, so there can be several. An exact spelling wins then.
+pub fn choose(kind: Kind, wanted: str, matches: Vec<Named>) -> u64 fails { Error } {
+    if matches.is_empty() { fail Error.UnknownName { kind, name: wanted.clone() } }
+    if matches.len() == 1 { return matches[0].id }
+    let exact = [m.id for m in matches if m.name == wanted]
+    if exact.len() == 1 { return exact[0] }
+    fail Error.AmbiguousName { kind, name: wanted.clone(), ids: [m.id for m in matches] }
+}
+
+/// [[resolve]] for a list. The result has no duplicates and keeps the first-seen order.
+pub fn resolve_all(kind: Kind, targets: [Ref]) -> Vec<u64> needs { Api } fails { Error } {
+    let ids: Vec<u64> = []
+    for target in targets {
+        let id = resolve(kind, target)?
+        if !ids.contains(id) { ids.push(id) }
+    }
+    ids
+}

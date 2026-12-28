@@ -1,0 +1,92 @@
+/// Paperless-ngx over its REST API.
+///
+/// Every request leaves through one service, [[Api]]. The server package answers it over HTTP and
+/// tests answer it from a script, so nothing here opens a connection.
+namespace paperless
+
+/// The REST API version this adapter is written against, sent with every request.
+pub const API_VERSION: str = "10"
+
+@derive(Copy, Eq, Show, std.Name)
+pub enum Method {
+    Get
+    Post
+    Patch
+    Delete
+}
+
+@derive(Eq, Show)
+pub enum Body {
+    None
+    Json { text: str }
+    Form { form: Form }
+}
+
+/// One request, relative to the Paperless base URL.
+@derive(Eq, Show)
+pub struct Call {
+    pub method: Method = .Get
+    pub path: str
+    /// Encoded query string, without `?`.
+    pub query: str = ""
+    pub body: Body = .None
+}
+
+/// One complete response, whatever its status.
+@derive(Eq, Show)
+pub struct Reply {
+    pub status: u16
+    pub content_type: str = ""
+    /// The `Content-Disposition` header, which names downloads.
+    pub disposition: str = ""
+    /// The `X-Version` header: the Paperless release that answered.
+    pub version: str = ""
+    pub body: Vec<u8> = []
+}
+
+/// Delivers a request. Only `Error.Unreachable` (no response came back) and `Error.TooLarge` (it was
+/// cut off) may come from here; [[request]] judges the replies.
+///
+/// Calls are handed over rather than lent, so that a file is out of memory again once it is sent.
+pub shareable service Api {
+    fn send(move call: Call) -> Reply fails { Error };
+}
+
+pub fn Call.get(path: str, query: Query) -> Call {
+    Call { path: path.clone(), query: query.text() }
+}
+
+/// A `method` request with `value` as its JSON body.
+pub fn Call.json<T: std.Json>(method: Method, path: str, value: T) -> Call {
+    Call { method, path: path.clone(), body: .Json(std.json.encode(value)) }
+}
+
+/// Sends `call` and returns its 2xx reply; every other outcome becomes an [[Error]].
+pub fn request(move call: Call) -> Reply needs { Api } fails { Error } {
+    let reply = Api.send(move call)?
+    if reply.status >= 200 && reply.status < 300 { return reply }
+    fail Error.from_reply(reply)
+}
+
+/// [[request]], with the reply decoded as `T`. Fields `T` does not know are ignored, so newer
+/// Paperless releases may add some.
+pub fn fetch<T: std.Json>(move call: Call) -> T needs { Api } fails { Error } {
+    let path = call.path.clone()
+    decode(path, request(move call)?)?
+}
+
+/// How Paperless reports some failures: with status 200.
+@derive(std.Json)
+priv struct Failure {
+    priv error: str
+}
+
+/// The reply to a request for `path` as `T`.
+pub fn decode<T: std.Json>(path: str, reply: Reply) -> T fails { Error } {
+    try { std.json.decode_bytes(reply.body)? } catch {
+        std.json.Bad => {
+            if (try std.json.decode_bytes<Failure>(reply.body)) is .Ok(failure) { fail Error.Rejected(clip(failure.error, MAX_DETAIL)) }
+            fail Error.Unexpected("the reply to $path does not have the expected shape")
+        },
+    }
+}

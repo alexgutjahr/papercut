@@ -1,0 +1,27 @@
+# Keeps the pinned versions fresh, except the three downloads that CONTRIBUTING.md lists.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: &weekly
+      interval: weekly
+    cooldown: &cooldown
+      default-days: 7
+    groups: &together
+      all:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directories: [/, /e2e/conformance]
+    schedule: *weekly
+    cooldown: *cooldown
+    groups: *together
+  - package-ecosystem: docker-compose
+    directory: /e2e
+    schedule: *weekly
+    cooldown: *cooldown
+    groups: *together
+  - package-ecosystem: npm
+    directory: /e2e/conformance
+    schedule: *weekly
+    cooldown: *cooldown
+    groups: *together

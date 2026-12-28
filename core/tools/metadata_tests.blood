@@ -1,0 +1,64 @@
+namespace papercut.tools
+
+test "each kind is listed with what matters about it" {
+    provide {
+        std.sys.Clock.Fixed,
+        paperless.Api.Script([
+            paperless.on_get("/api/tags/?name__icontains=a&page=1&page_size=100", TAGS),
+            paperless.on_get("/api/custom_fields/?page=1&page_size=100", FIELDS),
+            paperless.on_get("/api/storage_paths/?page=2&page_size=1", r#"{"count":3,"next":"http://p/?page=3","results":[{"id":1,"name":"By year","path":"{{ created_year }}/{{ title }}","document_count":0}]}"#),
+        ]),
+    } {
+        assert use_tool("list_metadata", r#"{"kind":"tag","name_contains":"a"}"#)
+            == r#"{"total":2,"page":1,"entries":[{"id":1,"name":"finance","document_count":3,"is_inbox_tag":true},{"id":2,"name":"tax","document_count":2,"parent_id":1,"is_inbox_tag":false}]}"#
+        assert use_tool("list_metadata", r#"{"kind":"custom_field"}"#)
+            == r#"{"total":2,"page":1,"entries":[{"id":1,"name":"amount","document_count":1,"data_type":"monetary"},{"id":2,"name":"state","document_count":1,"data_type":"select","choices":["open","paid"]}]}"#
+        assert use_tool("list_metadata", r#"{"kind":"storage_path","page":2,"limit":1}"#)
+            == r#"{"total":3,"page":2,"next_page":3,"entries":[{"id":1,"name":"By year","document_count":0,"path":"{{ created_year }}/{{ title }}"}]}"#
+    }
+}
+
+test "suggestions come back as names" {
+    let steps = [
+        paperless.on_get("/api/documents/1/suggestions/", r#"{"correspondents":[4],"tags":[2,1],"document_types":[],"storage_paths":[],"dates":["2026-03-05"]}"#),
+        paperless.on_get("/api/tags/?id__in=2%2C1&page_size=2", TAGS),
+        paperless.on_get("/api/correspondents/?id__in=4&page_size=1", CORRESPONDENTS),
+    ]
+    assert answer(steps, "suggest_metadata", r#"{"id":1}"#)?
+        == r#"{"correspondents":["Acme"],"document_types":[],"storage_paths":[],"tags":["tax","finance"],"dates":["2026-03-05"]}"#
+}
+
+test "an entry that exists is returned instead of duplicated" {
+    assert answer([paperless.on_get("/api/tags/?name__iexact=Finance", found(1, "finance"))], "create_metadata", r#"{"kind":"tag","name":" Finance "}"#)? == r#"{"id":1,"name":"Finance","created":false}"#
+}
+
+test "new entries learn from filed documents, as in the web interface" {
+    provide {
+        std.sys.Clock.Fixed,
+        paperless.Api.Script([
+            paperless.on_get("/api/tags/?name__iexact=Tax%202026", NOTHING),
+            paperless.on_get("/api/tags/?name__iexact=finance", found(1, "finance")),
+            paperless.on(.Post, "/api/tags/", 201, r#"{"id":9,"name":"Tax 2026","slug":"tax-2026"}"#)
+                .sending(r#"{"name":"Tax 2026","matching_algorithm":6,"parent":1}"#),
+            paperless.on_get("/api/storage_paths/?name__iexact=By%20year", NOTHING),
+            paperless.on(.Post, "/api/storage_paths/", 201, r#"{"id":2,"name":"By year"}"#)
+                .sending(r#"{"name":"By year","matching_algorithm":6,"path":"{{ created_year }}"}"#),
+        ]),
+    } {
+        assert use_tool("create_metadata", r#"{"kind":"tag","name":"Tax 2026","parent":"finance"}"#) == r#"{"id":9,"name":"Tax 2026","created":true}"#
+        assert use_tool("create_metadata", r#"{"kind":"storage_path","name":"By year","path":"{{ created_year }}"}"#) == r#"{"id":2,"name":"By year","created":true}"#
+    }
+}
+
+test "arguments that do not fit the kind are refused" {
+    let cases: [(str, str)] = [
+        (r#"{"kind":"tag","name":" "}"#, "name must not be blank"),
+        (r#"{"kind":"tag","name":"a","path":"b"}"#, "path is only for storage paths"),
+        (r#"{"kind":"storage_path","name":"a"}"#, "a storage path needs a path template"),
+        (r#"{"kind":"correspondent","name":"a","parent":1}"#, "parent is only for tags"),
+    ]
+    provide { std.sys.Clock.Fixed, paperless.Api.Script([]) } {
+        for (arguments, expected) in cases { assert use_tool("create_metadata", arguments) == "error: Invalid arguments: $expected." }
+        assert use_tool("create_metadata", r#"{"kind":"custom_field","name":"a"}"#).starts_with("error: Invalid arguments: \"kind\"")
+    }
+}

@@ -1,0 +1,90 @@
+namespace papercut_server
+
+/// Sends `call` to a stub Paperless. Returns the outcome and the requests the stub got.
+priv fn exchange(call: paperless.Call, move route: http.StubRoute) -> (Result<paperless.Reply, paperless.Error>, Vec<http.ClientRequest>) {
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_route(move route)), Api.Http("http://paperless:8000", "secret-token", 1_000) } {
+        (try paperless.Api.send(call.clone()), http.ClientStubCtrl.requests())
+    }
+}
+
+priv fn json_route(status: u16, body: str) -> http.StubRoute { http.StubRoute.text(.Get, .Any, status, body) }
+
+test "each request carries the token and the API version" {
+    let call = paperless.Call { path: "/api/documents/", query: "text=a%20b" }
+    let (outcome, requests) = exchange(call, json_route(200, "{}"))
+    let reply = outcome?
+    assert reply.status == 200 && reply.body == std.bytes.of_str("{}")
+    assert requests.len() == 1
+    assert requests[0].url == "http://paperless:8000/api/documents/?text=a%20b"
+    assert requests[0].headers.get("Authorization") == Option.Some("Token secret-token")
+    assert requests[0].headers.get("Accept") == Option.Some("application/json; version=10")
+}
+
+test "a call without a query has no question mark" {
+    let (_, requests) = exchange(paperless.Call { path: "/api/statistics/" }, json_route(200, "{}"))
+    assert requests[0].url == "http://paperless:8000/api/statistics/"
+}
+
+test "bodies keep their type" {
+    let any = http.StubRoute.text(.Post, .Any, 200, "{}")
+    let json = paperless.Call { method: .Post, path: "/api/tags/", body: .Json("{\"name\":\"a\"}") }
+    let (_, first) = exchange(json, any.clone())
+    assert first[0].body == http.ClientBody.Json { data: "{\"name\":\"a\"}" }
+
+    let form = paperless.Form { boundary: "b0", bytes: std.bytes.of_str("--b0--\r\n") }
+    let (_, second) = exchange(paperless.Call { method: .Post, path: "/api/documents/post_document/", body: .Form(form) }, any)
+    assert second[0].headers.get("Content-Type") == Option.Some("multipart/form-data; boundary=b0")
+    assert second[0].body == http.ClientBody.Bytes { data: std.bytes.of_str("--b0--\r\n") }
+}
+
+test "error replies are passed on, because the core explains them" {
+    let (outcome, _) = exchange(paperless.Call { path: "/api/x/" }, json_route(404, r#"{"detail":"no"}"#))
+    let reply = outcome?
+    assert reply.status == 404
+}
+
+// Following one would send the token to whatever host the redirect names.
+test "redirects are not followed" {
+    let headers = http.ClientHeaders.new()
+    headers.set("Location", "http://elsewhere.example/api/x/") ?? ()
+    let (outcome, requests) = exchange(
+        paperless.Call { path: "/api/x/" },
+        http.StubRoute.ok(.Get, .Any, 302, move headers, []),
+    )
+    let reply = outcome?
+    assert reply.status == 302
+    assert requests.len() == 1
+}
+
+test "a reply above the size limit is cut off" {
+    let call = paperless.Call { path: "/api/documents/1/download/" }
+    let (fits, _) = exchange(call, json_route(200, "a".repeat(1_000)))
+    assert fits is .Ok(_)
+    let (over, _) = exchange(call, json_route(200, "a".repeat(1_001)))
+    assert over == Result.Err(paperless.Error.TooLarge(1_000))
+}
+
+test "a big file gets more time, and silence does not" {
+    let form = paperless.Form { boundary: "b0", bytes: Vec.filled(1_250_000, 0u8) }
+    let small = timeout(paperless.Call { path: "/api/tags/" }, 0)
+    let upload = timeout(paperless.Call { path: "/api/documents/post_document/", body: .Form(form) }, 0)
+    let download = timeout(paperless.Call { path: "/api/documents/1/download/" }, 1_250_000)
+    assert small.headers_ms == 60_000 && small.total_ms == 120_000
+    assert upload.headers_ms == 70_000 && upload.total_ms == 130_000
+    assert download.headers_ms == 60_000 && download.total_ms == 130_000
+    assert upload.idle_ms == small.idle_ms && download.idle_ms == small.idle_ms
+}
+
+test "connection problems are explained without the URL or the token" {
+    let call = paperless.Call { path: "/api/documents/", query: "text=private-words" }
+    let cases: [(http.RequestError, str)] = [
+        (.Connect { detail: "10.0.0.1:8000: Connection refused" }, "nothing answers at PAPERLESS_URL"),
+        (.Dns { host: "paperless", detail: "NXDOMAIN" }, "the host name paperless cannot be resolved"),
+        (.Timeout { phase: .Header }, "it took too long to answer"),
+        (.Transport { detail: "reset" }, "the connection failed"),
+    ]
+    for (kind, expected) in cases {
+        let (outcome, _) = exchange(call, http.StubRoute.err(.Get, .Any, kind.clone()))
+        assert outcome == Result.Err(paperless.Error.Unreachable(expected.clone()))
+    }
+}

@@ -1,0 +1,116 @@
+namespace papercut.tools
+
+priv const MAX_TEXT_LIMIT: u64 = 100_000
+
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct GetDocumentArgs {
+    /// The document's ID.
+    pub id: u64
+}
+
+priv fn get_document(args: GetDocumentArgs, context: Context) -> DocumentDetails
+    needs { paperless.Api } fails { paperless.Error }
+{
+    details(paperless.get_document(args.id)?, context)?
+}
+
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct GetTextArgs {
+    /// The document's ID.
+    pub id: u64
+    /// How many characters to skip, for reading long documents in parts.
+    pub offset: u64 = 0
+    /// How many characters to return at most, from 1 to 100000.
+    pub limit: u64 = 20_000
+}
+
+/// A header line that says which part this is, then the text itself, unescaped.
+priv fn get_document_text(args: GetTextArgs) -> mcp.Tool.Result
+    needs { paperless.Api } fails { paperless.Error, Invalid }
+{
+    if args.limit == 0 || args.limit > MAX_TEXT_LIMIT { fail Invalid { message: "limit must be from 1 to $MAX_TEXT_LIMIT" } }
+    let document = paperless.get_document(args.id)?
+    let total = document.content.char_count()
+    if total == 0 { return mcp.Tool.Result.text("Document ${args.id} has no recognized text.") }
+    if args.offset >= total { fail Invalid { message: "offset ${args.offset} is past the end; the text has $total characters" } }
+    let part = char_window(document.content, args.offset, args.limit)
+    let end = args.offset + part.char_count()
+    let more = if end < total { " Continue with offset $end." } else { " This is the end of the text." }
+    let header = "Document ${args.id}, \"${document.title}\": characters ${args.offset} to $end of $total.$more"
+    mcp.Tool.Result { content: [.Text(header), .Text(part)] }
+}
+
+/// `count` characters of `text`, starting with character `from`.
+priv fn char_window(text: str, from: u64, count: u64) -> str {
+    let start = byte_of_char(text, 0, from)
+    let end = byte_of_char(text, start, count)
+    text[start..end].clone()
+}
+
+/// The byte offset `count` characters after byte `at`, or the end of `text`.
+priv fn byte_of_char(text: str, at: u64, count: u64) -> u64 {
+    let i = at
+    let left = count
+    while i < text.len() && left > 0 {
+        i += std.text.scalar_len(text.byte(i))
+        left -= 1
+    }
+    i
+}
+
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct DownloadArgs {
+    /// The document's ID.
+    pub id: u64
+    /// true for the file as it was uploaded, false for the searchable PDF Paperless made from it.
+    pub original: bool = true
+}
+
+/// The file in the form agents can use best: text as text, pictures as pictures, the rest as an
+/// embedded binary resource.
+priv fn download_document(args: DownloadArgs) -> mcp.Tool.Result
+    needs { paperless.Api } fails { paperless.Error }
+{
+    let query = paperless.Query.new()
+    query.set_flag(.Original, args.original)
+    let reply = paperless.request(paperless.Call.get("/api/documents/${args.id}/download/", query))?
+    let mime_type = media_type(reply.content_type)
+    let name = file_name(reply.disposition) ?? "document-${args.id}"
+    let header = "$name, $mime_type, ${reply.body.len()} bytes"
+    let variant = if args.original { "original" } else { "archived" }
+    let uri = "paperless://documents/${args.id}/$variant"
+    if mime_type.starts_with("text/") && (try std.text.from_utf8_slice(reply.body)) is .Ok(text) {
+        return mcp.Tool.Result { content: [.Text(header), .Resource(.Text { uri, mime_type: .Some(mime_type), text })] }
+    }
+    let encoded = std.enc.base64_str(reply.body, .Standard)
+    let file: mcp.Content = if mime_type.starts_with("image/") {
+        .Image { data_base64: encoded, mime_type }
+    } else {
+        .Resource(.Blob { uri, mime_type: .Some(mime_type), blob_base64: encoded })
+    }
+    mcp.Tool.Result { content: [.Text(header), file] }
+}
+
+/// `text/plain` from `text/plain; charset=utf-8`.
+priv fn media_type(content_type: str) -> str {
+    let bare = content_type.split(";")[0].trim().lower()
+    if bare.is_empty() { "application/octet-stream" } else { bare }
+}
+
+/// The file name in a `Content-Disposition` header, preferring its UTF-8 form.
+priv fn file_name(disposition: str) -> Option<str> {
+    for part in disposition.split(";") {
+        let field = std.text.strip_prefix(part.trim(), "filename*=") ?? continue
+        let quote = field.find("''") ?? continue
+        let decoded = ""
+        if (try std.url.decode_segment(field[quote + 2..], mut decoded)) is .Ok(_) { return .Some(decoded) }
+    }
+    for part in disposition.split(";") {
+        let quoted = std.text.strip_prefix(part.trim(), "filename=") ?? continue
+        return .Some(quoted.trim_matches("\""))
+    }
+    .None
+}

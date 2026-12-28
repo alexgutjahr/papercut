@@ -1,0 +1,24 @@
+namespace paperless
+
+test "a form has the exact bytes of multipart/form-data" {
+    let form = Form.builder(b"hello")
+    form.file("document", "a.txt", b"hello")
+    form.text("title", "Grüße")
+    let done = form.finish()
+    let b = done.boundary
+    assert b.starts_with("papercut-") && b.len() == 41
+    assert std.text.from_utf8_lossy(done.bytes)
+        == "--$b\r\nContent-Disposition: form-data; name=\"document\"; filename=\"a.txt\"\r\nContent-Type: application/octet-stream\r\n\r\nhello\r\n--$b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nGrüße\r\n--$b--\r\n"
+}
+
+test "the boundary depends on the content alone" {
+    assert Form.builder(b"one").finish() == Form.builder(b"one").finish()
+    assert Form.builder(b"one").finish() != Form.builder(b"two").finish()
+}
+
+// Regression: escaping byte by byte used to stop the whole process at the first non-ASCII byte.
+test "file names keep their letters and cannot break out of the header" {
+    let form = Form.builder(b"")
+    form.file("document", "Rechnung für \"März\"\r\nX: y.pdf", b"")
+    assert std.text.from_utf8_lossy(form.finish().bytes).contains("filename=\"Rechnung für %22März%22%0D%0AX: y.pdf\"\r\n")
+}

@@ -1,0 +1,13 @@
+/// Everything papercut decides: settings, protocol rules, tools and Paperless calls.
+///
+/// `caps: []` is the determinism guarantee. The compiler refuses real clocks, sockets, files,
+/// randomness and environment variables in this package, tests included.
+Package {
+    name: "papercut"
+    caps: []
+    deps: [
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "jsonrpc", source: .Blood }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

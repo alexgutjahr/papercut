@@ -1,0 +1,63 @@
+namespace paperless
+
+test "polling backs off until the task ends" {
+    provide {
+        std.sys.Clock.Test,
+        Api.Script([on_task("t1", "pending", "null"), on_task("t1", "started", "null"), on_task("t1", "started", "null"), on_task("t1", "success", r#"{"document_id":12}"#)]),
+    } {
+        let task = wait_for_task("t1", 60_000)
+        assert task.progress() == .Done
+        let .Some(outcome) = task.result_data else { assert false; return }
+        assert outcome.document_id == Option.Some(12)
+        assert std.sys.Clock.Test.reading() == 475_000_000
+    }
+}
+
+test "waiting ends when patience does, with the task still pending" {
+    provide {
+        std.sys.Clock.Test,
+        Api.Script([on_task("t1", "started", "null"), on_task("t1", "started", "null"), on_task("t1", "started", "null")]),
+    } {
+        let task = wait_for_task("t1", 250)
+        assert task.progress() == .Pending
+        assert std.sys.Clock.Test.reading() == 250_000_000
+    }
+}
+
+test "no patience means one look" {
+    provide { std.sys.Clock.Test, Api.Script([on_task("t1", "pending", "null")]) } {
+        assert wait_for_task("t1", 0).progress() == .Pending
+        assert std.sys.Clock.Test.reading() == 0
+    }
+}
+
+test "a look that fails leaves the task pending" {
+    provide { std.sys.Clock.Test, Api.Script([on_task("t1", "started", "null"), on(.Get, "/api/tasks/?task_id=t1", 502, "bad gateway")]) } {
+        let task = wait_for_task("t1", 60_000)
+        assert task.task_id == "t1" && task.progress() == .Pending
+    }
+}
+
+test "a task nobody knows is an error" {
+    provide { Api.Script([on_get("/api/tasks/?task_id=nope", r#"{"count":0,"next":null,"results":[]}"#)]) } {
+        let .Err(problem) = try get_task("nope") else { assert false; return }
+        assert problem.message() == "Not found: no task has the ID nope, or it belongs to another Paperless user"
+    }
+}
+
+test "failures are explained in Paperless's words" {
+    let reasons: [(str, str)] = [
+        (r#"{"duplicate_of":7,"reason":"duplicate"}"#, "it is a duplicate of document 7"),
+        (r#"{"reason":"the file is encrypted"}"#, "the file is encrypted"),
+        (r#"{"error_message":"scan.pdf: Unsupported mime type"}"#, "scan.pdf: Unsupported mime type"),
+        ("{}", "Paperless gave no reason"),
+        ("null", "Paperless gave no reason"),
+    ]
+    for (result, expected) in reasons {
+        provide { Api.Script([on_task("t1", "failure", result)]) } {
+            let task = get_task("t1")?
+            assert task.progress() == .Failed
+            assert task.failure() == expected
+        }
+    }
+}

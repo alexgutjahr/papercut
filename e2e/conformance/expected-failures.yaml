@@ -1,0 +1,55 @@
+# Checks that need something papercut does not have. All others must pass. The suite also complains
+# about entries that are no longer needed.
+server:
+  # The suite calls sample tools that only exist in test servers.
+  - elicitation-sep1034-defaults
+  - elicitation-sep1330-enums
+  - http-custom-header-server-validation
+  - input-required-result-basic-elicitation
+  - input-required-result-basic-list-roots
+  - input-required-result-basic-sampling
+  - input-required-result-capability-check
+  - input-required-result-ignore-extra-params
+  - input-required-result-missing-input-response
+  - input-required-result-multi-round
+  - input-required-result-multiple-input-requests
+  - input-required-result-request-state
+  - input-required-result-result-type
+  - input-required-result-tampered-state
+  - json-schema-2020-12
+  - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
+  - server-stateless:sep-2575-missing-capability-http-400
+  - server-stateless:sep-2575-server-no-log-without-loglevel
+  - server-stateless:sep-2575-server-rejects-undeclared-capability
+  - tools-call-audio
+  - tools-call-elicitation
+  - tools-call-embedded-resource
+  - tools-call-error
+  - tools-call-image
+  - tools-call-mixed-content
+  - tools-call-sampling
+  - tools-call-simple-text
+  - tools-call-with-progress
+  # Optional features. papercut offers tools, but no prompts, resources, completions or log messages.
+  - caching:sep-2549-prompts-list-caching-hints
+  - caching:sep-2549-resources-list-caching-hints
+  - caching:sep-2549-resources-templates-list-caching-hints
+  - completion-complete
+  - input-required-result-non-tool-request
+  - logging-set-level
+  - prompts-get-embedded-resource
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-with-image
+  - prompts-list
+  - resources-list
+  - resources-read-binary
+  - resources-read-text
+  - resources-subscribe
+  - resources-templates-read
+  - resources-unsubscribe
+  - sep-2164-resource-not-found
+  - tools-call-with-logging
+  # Session IDs are optional too, and papercut keeps no sessions.
+  - server-sse-multiple-streams:server-sse-multiple-streams-session
+  - server-sse-polling:server-sse-polling-session

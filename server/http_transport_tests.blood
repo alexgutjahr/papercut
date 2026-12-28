@@ -1,0 +1,65 @@
+namespace papercut_server
+
+priv const TOKEN: str = "0123456789abcdef0123"
+
+/// Sends one request through the routes and the gate. No worker runs here, so a request that gets
+/// through is answered with an empty 200.
+priv fn respond(req: http.TestReq) -> http.TestRes {
+    let gate = papercut.gateway.Gate { auth: .Bearer(TOKEN), allowed_origins: [] }
+    provide { Exchange.Front(gate) } { http.call_exchange(req, http.Config { max_body: 64 }) }
+}
+
+priv fn message() -> http.TestReq { http.TestReq.post("/mcp").body_json("{}") }
+
+test "the endpoint turns strangers away and lets clients through" {
+    let refused = respond(message())
+    assert refused.status == 401
+    assert refused.has_header("WWW-Authenticate")
+    assert refused.body_text()?.contains("a valid bearer token is required")
+    assert respond(message().bearer(TOKEN)).status == 200
+    assert respond(message().bearer(TOKEN).header("Origin", "https://evil.example")).status == 403
+    assert respond(http.TestReq.post("/mcp").body_text("{}").header("Content-Type", "text/plain").bearer(TOKEN)).status == 415
+}
+
+test "strangers are refused before their body matters" {
+    let long = "a".repeat(1_000)
+    assert respond(http.TestReq.post("/mcp").body_json(long)).status == 401
+    assert respond(http.TestReq.post("/mcp").body_json(long).bearer(TOKEN)).status == 413
+}
+
+test "only POST reaches the endpoint" {
+    for req in [http.TestReq.get("/mcp"), http.TestReq.delete("/mcp"), http.TestReq.put("/mcp")] {
+        let answer = respond(req)
+        assert answer.status == 405
+        assert answer.header("Allow") is .Some(allowed) && allowed == "POST"
+    }
+}
+
+test "health is public and says nothing else" {
+    let answer = respond(http.TestReq.get("/healthz"))
+    assert answer.status == 200 && answer.body_text()? == "ok\n"
+    assert respond(http.TestReq.post("/healthz")).status == 405
+    assert respond(http.TestReq.get("/")).status == 404
+}
+
+test "answers become HTTP responses" {
+    let accepted = to_response(papercut.gateway.Answer { status: 202 })
+    assert accepted.status == 202 && accepted.header("Content-Type") is .None
+    let answered = to_response(papercut.gateway.Answer { status: 200, body: "{}" })
+    assert answered.header("Content-Type") == Option.Some("application/json")
+}
+
+test "waiting requests are limited, and big files have the time they need" {
+    let config = papercut.Config {
+        paperless_url: "http://p", paperless_token: "t", public_url: "http://p", client_auth: .Anonymous,
+        max_file_bytes: 20_971_520, workers: 4,
+    }
+    let workers = worker_config(config)
+    assert workers.workers == 4 && workers.offload.max_in_flight == 12
+    assert workers.max_response_bytes > 2 * config.max_file_bytes
+    let limits = listen_config(config).config
+    assert limits.max_body == papercut.gateway.max_message_bytes(config)
+    // At 1 Mbit/s, or 125 bytes per millisecond.
+    assert limits.idle_ms > limits.max_body / 125
+    assert limits.write_ms > workers.max_response_bytes / 125
+}

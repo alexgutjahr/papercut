@@ -1,0 +1,8 @@
+[files]
+# Checks .github and .githooks too, but not what git stores.
+ignore-hidden = false
+extend-exclude = [".git/"]
+
+[default]
+# The IDs that Paperless makes up for the options of select fields.
+extend-ignore-re = ['"[A-Za-z0-9]{16}"']

@@ -1,0 +1,330 @@
+namespace papercut.tools
+
+priv const MAX_BULK_DOCUMENTS: u64 = 100
+/// How long a bulk change may take before the tool returns its task instead of the outcome.
+priv const BULK_PATIENCE_MS: u64 = 30_000
+
+@derive(std.Json, std.JsonSchema)
+pub struct CustomFieldInput {
+    pub field: paperless.Ref
+    /// Text for string, longtext, url, date (YYYY-MM-DD) and monetary (such as EUR12.50) fields; a number for integer and float; true or false for boolean; the choice's label for select; a list of document IDs for documentlink.
+    pub value: std.json.Value
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct UpdateDocumentArgs {
+    /// The document's ID.
+    pub id: u64
+    pub title: Option<str>
+    /// The date on the document itself, YYYY-MM-DD.
+    pub created: Option<str>
+    /// null removes the correspondent.
+    pub correspondent: std.FieldPatch<paperless.Ref>
+    /// null removes the document type.
+    pub document_type: std.FieldPatch<paperless.Ref>
+    /// null removes the storage path.
+    pub storage_path: std.FieldPatch<paperless.Ref>
+    /// null removes the number.
+    pub archive_serial_number: std.FieldPatch<u64>
+    /// Tags to add; tags already on the document stay. The tags above these are added too.
+    pub add_tags: Vec<paperless.Ref> = []
+    /// Tags to remove. The tags below these are removed too.
+    pub remove_tags: Vec<paperless.Ref> = []
+    /// Custom fields to add or overwrite; all others keep their value.
+    pub set_custom_fields: Vec<CustomFieldInput> = []
+    pub remove_custom_fields: Vec<paperless.Ref> = []
+}
+
+priv fn update_document(args: UpdateDocumentArgs, context: Context) -> DocumentDetails
+    needs { paperless.Api, std.sys.Clock } fails { paperless.Error, Invalid, Unfinished }
+{
+    let body = std.json.Writer.new()
+    body.begin_object()
+    body.field_opt("title", args.title)
+    body.field_opt("created", args.created)
+    body.field_patch("correspondent", resolve_patch(.Correspondent, args.correspondent)?)
+    body.field_patch("document_type", resolve_patch(.DocumentType, args.document_type)?)
+    body.field_patch("storage_path", resolve_patch(.StoragePath, args.storage_path)?)
+    body.field_patch("archive_serial_number", args.archive_serial_number)
+    let tag_edit = resolve_tag_edit(args.add_tags, args.remove_tags)?
+    let field_edit = resolve_field_edit(args.set_custom_fields, args.remove_custom_fields)?
+    let fields_apart = false
+    if !tag_edit.is_empty() || !field_edit.is_empty() {
+        // Paperless replaces both lists as a whole, so the new ones start from what is there now.
+        let current = paperless.get_document(args.id)?
+        if !tag_edit.is_empty() { body.field("tags", tag_edit.apply(current.tags)) }
+        fields_apart = field_edit.passes_over_links(current.custom_fields)
+        if !field_edit.is_empty() && !fields_apart { body.field("custom_fields", field_edit.apply(current.custom_fields)) }
+    }
+    body.end_object()
+    let changes = body.finish()
+    if fields_apart { return details(change_fields_apart(args.id, field_edit, changes)?, context)? }
+    if changes == NO_CHANGES { fail Invalid { message: "nothing to change: give at least one field besides id" } }
+    details(patch_document(args.id, changes)?, context)?
+}
+
+priv const NO_CHANGES: str = "{}"
+
+priv fn patch_document(id: u64, changes: str) -> paperless.Document needs { paperless.Api } fails { paperless.Error } {
+    paperless.fetch(paperless.Call { method: .Patch, path: paperless.document_path(id), body: .Json(changes.clone()) })?
+}
+
+/// Changes custom fields without sending Paperless the ones that stay, and then makes the other
+/// `changes`.
+///
+/// Paperless checks every value it is sent, and refuses links to documents that are in the trash by
+/// now. So this is the way for documents with links the edit does not touch. It is not the way for
+/// all, because the edit waits in line behind uploads.
+priv fn change_fields_apart(id: u64, edit: FieldEdit, changes: str) -> paperless.Document
+    needs { paperless.Api, std.sys.Clock } fails { paperless.Error, Unfinished }
+{
+    let task = run_edit(BulkEdit { documents: [id], method: "modify_custom_fields", parameters: edit.parameters() })?
+    let progress = task.progress()
+    if progress == .Failed { fail paperless.Error.Rejected(task.failure()) }
+    let so_far = if progress == .Done { "The custom fields were changed." } else { "Paperless is still changing the custom fields; check task ${task.task_id} with get_task." }
+    let rest = if changes == NO_CHANGES { try paperless.get_document(id) } else { try patch_document(id, changes) }
+    match move rest {
+        .Ok(document) => if progress == .Done { document } else { fail Unfinished { message: "$so_far Everything else is done." } },
+        .Err(problem) => fail Unfinished { message: "$so_far The rest failed. ${problem.message()}" },
+    }
+}
+
+/// `patch` with the ID its target stands for.
+priv fn resolve_patch(kind: paperless.Kind, patch: std.FieldPatch<paperless.Ref>) -> std.FieldPatch<u64>
+    needs { paperless.Api } fails { paperless.Error }
+{
+    patch.clone().map({ move target => paperless.resolve(kind, target)? })
+}
+
+/// Tags to add to and remove from whatever a document has. In JSON, the parameters of Paperless's
+/// `modify_tags`.
+@derive(Eq, Show, std.Json)
+pub struct TagEdit {
+    @std.Json(rename: "add_tags")
+    pub add: Vec<u64> = []
+    @std.Json(rename: "remove_tags")
+    pub remove: Vec<u64> = []
+}
+
+priv fn TagEdit.is_empty(e: TagEdit) -> bool { e.add.is_empty() && e.remove.is_empty() }
+
+/// The document's tags after the edit, in their old order with new ones at the end.
+pub fn TagEdit.apply(e: TagEdit, current: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in current { if !e.remove.contains(id) && !out.contains(id) { out.push(id) } }
+    for id in e.add { if !out.contains(id) { out.push(id) } }
+    out
+}
+
+priv fn resolve_tag_edit(add: [paperless.Ref], remove: [paperless.Ref]) -> TagEdit
+    needs { paperless.Api } fails { paperless.Error, Invalid }
+{
+    let edit = TagEdit { add: paperless.resolve_all(.Tag, add)?, remove: paperless.resolve_all(.Tag, remove)? }
+    for id in edit.add {
+        if edit.remove.contains(id) { fail Invalid { message: "the tag with ID $id is in both add_tags and remove_tags" } }
+    }
+    edit
+}
+
+/// Custom field values to set on and remove from whatever a document has.
+@derive(Eq, Show)
+pub struct FieldEdit {
+    pub set: Vec<paperless.FieldValue> = []
+    pub remove: Vec<u64> = []
+}
+
+priv fn FieldEdit.is_empty(e: FieldEdit) -> bool { e.set.is_empty() && e.remove.is_empty() }
+
+/// The document's field values after the edit. Fields the edit does not name keep their value.
+priv fn FieldEdit.apply(e: FieldEdit, current: Vec<paperless.FieldValue>) -> Vec<paperless.FieldValue> {
+    let out: Vec<paperless.FieldValue> = []
+    for v in current {
+        if !e.remove.contains(v.field) && !e.sets(v.field) { out.push(v.clone()) }
+    }
+    for v in e.set { out.push(v.clone()) }
+    out
+}
+
+priv fn FieldEdit.sets(e: FieldEdit, field: u64) -> bool { e.set.any({ v => v.field == field }) }
+
+/// Whether the edit leaves a field alone that links to other documents. Only such fields hold lists.
+priv fn FieldEdit.passes_over_links(e: FieldEdit, current: Vec<paperless.FieldValue>) -> bool {
+    !e.is_empty() && current.any({ v => v.value.is_array() && v.value.len() > 0 && !e.sets(v.field) && !e.remove.contains(v.field) })
+}
+
+/// The edit as the parameters of Paperless's `modify_custom_fields`.
+priv fn FieldEdit.parameters(e: FieldEdit) -> str {
+    let out = std.json.Writer.new()
+    out.object({ mut w =>
+        w.key("add_custom_fields")
+        w.object({ mut fields => for v in e.set { fields.field("${v.field}", v.value) } })
+        w.field("remove_custom_fields", e.remove)
+    })
+    out.finish()
+}
+
+priv fn resolve_field_edit(set: Vec<CustomFieldInput>, remove: [paperless.Ref]) -> FieldEdit
+    needs { paperless.Api } fails { paperless.Error, Invalid }
+{
+    let edit = FieldEdit {}
+    if set.is_empty() && remove.len() == 0 { return edit }
+    let fields = paperless.custom_fields()?
+    for target in remove { edit.remove.push(find_field(fields, target)?.id) }
+    for input in set {
+        let field = find_field(fields, input.field)?
+        if edit.sets(field.id) || edit.remove.contains(field.id) {
+            fail Invalid { message: "custom field \"${field.name}\" is given more than once" }
+        }
+        edit.set.push(paperless.FieldValue { field: field.id, value: stored_value(field, input.value)? })
+    }
+    edit
+}
+
+priv fn find_field(fields: Vec<paperless.CustomField>, target: paperless.Ref) -> paperless.CustomField
+    fails { paperless.Error }
+{
+    let id = match target {
+        .Id(id) => id,
+        .Name(name) => paperless.choose(.CustomField, name, [paperless.Named { id: f.id, name: f.name.clone() } for f in fields if f.name.eq_fold(name)])?,
+    }
+    fields.find({ f => f.id == id }) ?? fail paperless.Error.NotFound("there is no custom field with the ID $id.")
+}
+
+/// The value Paperless stores: for a `select` field the choice's ID, found by its label.
+priv fn stored_value(field: paperless.CustomField, value: std.json.Value) -> std.json.Value fails { Invalid } {
+    let choices = paperless.choices_in(field.extra_data)
+    if choices.is_empty() || value.is_null() { return value.clone() }
+    let .Some(text) = value.as_str() else { fail Invalid { message: "custom field \"${field.name}\" needs the label of one of its choices" } }
+    for choice in choices { if choice.id == text || choice.label.eq_fold(text.trim()) { return .Str(choice.id.clone()) } }
+    let labels = std.text.join([choice.label.clone() for choice in choices], ", ")
+    fail Invalid { message: "custom field \"${field.name}\" has no choice \"$text\"; choose from: $labels" }
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct UpdateDocumentsArgs {
+    /// The IDs of the documents to change, from 1 to 100 of them.
+    pub ids: Vec<u64>
+    /// Tags to add; tags already on a document stay. The tags above these are added too.
+    pub add_tags: Vec<paperless.Ref> = []
+    /// Tags to remove. The tags below these are removed too.
+    pub remove_tags: Vec<paperless.Ref> = []
+    /// null removes the correspondent.
+    pub correspondent: std.FieldPatch<paperless.Ref>
+    /// null removes the document type.
+    pub document_type: std.FieldPatch<paperless.Ref>
+    /// null removes the storage path.
+    pub storage_path: std.FieldPatch<paperless.Ref>
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct BulkResult {
+    /// How many documents were asked to change.
+    pub documents: u64
+    /// The changes Paperless has finished.
+    pub done: Vec<str>
+    /// Changes still running; check them with get_task.
+    pub pending: Vec<PendingChange>
+    /// Changes that failed, with the reason.
+    pub failed: Vec<FailedChange>
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct PendingChange {
+    pub change: str
+    pub task_id: str
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct FailedChange {
+    pub change: str
+    pub reason: str
+}
+
+/// One Paperless bulk edit. Only documents listed by ID are ever sent: Paperless would also take
+/// a filter, and an empty filter means every document.
+@derive(std.Json)
+priv struct BulkEdit {
+    priv documents: Vec<u64>
+    priv method: str
+    @std.Json(raw: true)
+    priv parameters: str
+}
+
+priv fn update_documents(args: UpdateDocumentsArgs) -> BulkResult
+    needs { paperless.Api, std.sys.Clock } fails { paperless.Error, Invalid }
+{
+    check_ids(args.ids)?
+    // Every name is looked up before the first change, so a typo changes nothing.
+    let edits: Vec<(str, BulkEdit)> = []
+    let tags = resolve_tag_edit(args.add_tags, args.remove_tags)?
+    if !tags.is_empty() {
+        edits.push(("tags", BulkEdit { documents: args.ids.clone(), method: "modify_tags", parameters: std.json.encode(tags) }))
+    }
+    let single_values: [(paperless.Kind, std.FieldPatch<paperless.Ref>)] = [
+        (.Correspondent, args.correspondent.clone()),
+        (.DocumentType, args.document_type.clone()),
+        (.StoragePath, args.storage_path.clone()),
+    ]
+    for (kind, patch) in single_values {
+        let id = resolve_patch(kind, patch)?
+        if id.is_unchanged() { continue }
+        let field = kind.name()
+        let parameters = "{\"$field\":${std.json.encode(id)}}"
+        edits.push((kind.label(), BulkEdit { documents: args.ids.clone(), method: "set_$field", parameters }))
+    }
+    if edits.is_empty() { fail Invalid { message: "nothing to change: give at least one field besides ids" } }
+
+    let result = BulkResult { documents: args.ids.len(), done: [], pending: [], failed: [] }
+    for (change, edit) in move edits {
+        match try run_edit(edit) {
+            .Ok(task) => match task.progress() {
+                .Done => result.done.push(change),
+                .Failed => result.failed.push(FailedChange { change, reason: task.failure() }),
+                .Pending => result.pending.push(PendingChange { change, task_id: task.task_id }),
+            },
+            .Err(problem) => result.failed.push(FailedChange { change, reason: problem.message() }),
+        }
+    }
+    result
+}
+
+/// Makes one change. Paperless answers before the work is done, so this waits a while for its task.
+priv fn run_edit(edit: BulkEdit) -> paperless.Task needs { paperless.Api, std.sys.Clock } fails { paperless.Error } {
+    let queued: paperless.Queued = paperless.fetch(paperless.Call.json(.Post, "/api/documents/bulk_edit/", edit))?
+    paperless.wait_for_task(queued.task_id, BULK_PATIENCE_MS)
+}
+
+/// Checks a list of document IDs that a tool is about to change.
+priv fn check_ids(ids: [u64]) fails { Invalid } {
+    if ids.len() == 0 || ids.len() > MAX_BULK_DOCUMENTS { fail Invalid { message: "ids must hold from 1 to $MAX_BULK_DOCUMENTS document IDs" } }
+    for i in 0..ids.len() {
+        for j in 0..i { if ids[i] == ids[j] { fail Invalid { message: "document ID ${ids[i]} is listed twice" } } }
+    }
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct AddNoteArgs {
+    /// The document's ID.
+    pub id: u64
+    pub text: str
+}
+
+@derive(std.Json, std.JsonSchema)
+pub struct NoteList {
+    /// Every note on the document, the new one included.
+    pub notes: Vec<NoteReading>
+}
+
+@derive(std.Json)
+priv struct NewNote {
+    priv note: str
+}
+
+priv fn add_note(args: AddNoteArgs) -> NoteList needs { paperless.Api } fails { paperless.Error, Invalid } {
+    let text = filled("text", args.text)?
+    let call = paperless.Call.json(.Post, "${paperless.document_path(args.id)}notes/", NewNote { note: text })
+    NoteList { notes: note_readings(paperless.fetch(call)?) }
+}

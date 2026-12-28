@@ -1,0 +1,77 @@
+namespace paperless
+
+/// How long the first wait between two looks at a task is. Each wait is half as long again as the
+/// one before it, up to [[MAX_WAIT_MS]].
+priv const FIRST_WAIT_MS: u64 = 100
+priv const MAX_WAIT_MS: u64 = 1_000
+
+/// Background work in Paperless, such as consuming an upload.
+@derive(std.Json)
+pub struct Task {
+    pub task_id: str
+    pub status: str
+    pub result_data: Option<Task.Outcome>
+}
+
+@derive(std.Json)
+pub struct Task.Outcome {
+    /// The document an upload became.
+    pub document_id: Option<u64>
+    /// The document an upload duplicates.
+    pub duplicate_of: Option<u64>
+    pub reason: Option<str>
+    pub error_message: Option<str>
+}
+
+/// What Paperless answers when it queues work.
+@derive(std.Json)
+pub struct Queued {
+    pub task_id: str
+}
+
+@derive(Copy, Eq, Show, std.Json, std.JsonSchema)
+@std.Json(rename_all: "snake_case")
+pub enum Progress {
+    /// Still queued or running.
+    Pending
+    Done
+    Failed
+}
+
+pub fn Task.progress(t: Task) -> Progress {
+    match t.status {
+        "success" => .Done,
+        "failure" | "revoked" => .Failed,
+        _ => .Pending,
+    }
+}
+
+/// Why a failed task failed, in Paperless's words.
+pub fn Task.failure(t: Task) -> str {
+    let .Some(outcome) = t.result_data else { return "Paperless gave no reason" }
+    if outcome.duplicate_of is .Some(id) { return "it is a duplicate of document $id" }
+    let words = outcome.reason ?? outcome.error_message ?? "Paperless gave no reason"
+    clip(words, MAX_DETAIL)
+}
+
+pub fn get_task(task_id: str) -> Task needs { Api } fails { Error } {
+    let query = Query.new()
+    query.set(.TaskId, task_id)
+    let page = fetch<Page<Task>>(Call.get("/api/tasks/", query))?
+    page.results.remove(0) ?? fail Error.NotFound("no task has the ID $task_id, or it belongs to another Paperless user")
+}
+
+/// Looks at a task until it ends or `patience_ms` has passed, and returns its last known state.
+///
+/// Paperless has accepted the work by now and goes on with it whether anyone looks or not. So a look
+/// that fails is not an error: the task counts as pending, and can be looked at again later.
+pub fn wait_for_task(task_id: str, patience_ms: u64) -> Task needs { Api, std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    loop (wait_ms: u64 = FIRST_WAIT_MS) {
+        let task = get_task(task_id) ?? break Task { task_id: task_id.clone(), status: "unknown", result_data: .None }
+        let waited_ms = timer.elapsed_ms()
+        if task.progress() != .Pending || waited_ms >= patience_ms { break task }
+        std.sys.Clock.sleep(std.time.millis(std.num.min<u64>(wait_ms, patience_ms - waited_ms).to_i64()))
+        continue(std.num.min<u64>(wait_ms * 3 / 2, MAX_WAIT_MS))
+    }
+}

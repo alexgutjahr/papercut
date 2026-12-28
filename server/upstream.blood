@@ -1,0 +1,62 @@
+namespace papercut_server
+
+/// Long enough for a file of any allowed size, short enough that an agent hears about a hang: a
+/// connection that does nothing ends after 30 seconds, or 60 while Paperless prepares its reply.
+priv fn timeout(call: paperless.Call, max_reply_bytes: u64) -> http.ClientTimeout {
+    let headers_ms = transfer_ms(if call.body is .Form(form) { form.bytes.len() } else { 0 })
+    http.ClientTimeout { connect_ms: 10_000, headers_ms, total_ms: headers_ms + transfer_ms(max_reply_bytes), idle_ms: 30_000 }
+}
+
+/// Paperless over HTTP. Redirects are not followed, so the token never leaves for another host.
+layer Api.Http(base_url: str, token: str, max_reply_bytes: u64): paperless.Api needs { http.Client } {
+    fn send(move call: paperless.Call) -> paperless.Reply fails { paperless.Error } {
+        let response = try {
+            let limits = timeout(call, max_reply_bytes)
+            let request = to_http(move call, base_url, token)?.with_timeout(limits).with_max_response_bytes(max_reply_bytes)
+            http.Client.execute(request)?
+        } catch {
+            http.ClientError.Response { kind: .BodyTooLarge { max, .. }, .. } => fail paperless.Error.TooLarge(max),
+            http.ClientError.Response { status, .. } => fail paperless.Error.Unreachable("its reply (status $status) was malformed"),
+            http.ClientError.Request { kind, .. } => fail paperless.Error.Unreachable(describe(kind)),
+            invalid_header => fail paperless.Error.Unreachable("the request could not be built: $invalid_header"),
+        }
+        paperless.Reply {
+            status: response.status,
+            content_type: response.header("Content-Type") ?? "",
+            disposition: response.header("Content-Disposition") ?? "",
+            version: response.header("X-Version") ?? "",
+            body: response.body,
+        }
+    }
+}
+
+priv fn to_http(move call: paperless.Call, base_url: str, token: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let method: http.Method = match call.method {
+        .Get => .Get,
+        .Post => .Post,
+        .Patch => .Patch,
+        .Delete => .Delete,
+    }
+    let url = if call.query.is_empty() { "$base_url${call.path}" } else { "$base_url${call.path}?${call.query}" }
+    let request = http.ClientRequest.new(method, url)
+        .with_header("Authorization", "Token $token")?
+        .with_header("Accept", "application/json; version=${paperless.API_VERSION}")?
+    match move call.body {
+        .None => request,
+        .Json(text) => request.with_json_body(text),
+        .Form(form) => request
+            .with_header("Content-Type", "multipart/form-data; boundary=${form.boundary}")?
+            .with_bytes_body(move form.bytes),
+    }
+}
+
+/// Why no reply came back. Leaves out the URL, whose query holds what people searched for.
+priv fn describe(kind: http.RequestError) -> str {
+    match kind {
+        .Connect(_) => "nothing answers at PAPERLESS_URL",
+        .Dns { host, .. } => "the host name $host cannot be resolved",
+        .Tls { detail, .. } => "the TLS connection failed ($detail)",
+        .Timeout(_) => "it took too long to answer",
+        _ => "the connection failed",
+    }
+}

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Starts a real Paperless with papercut in front of it, runs all end-to-end tests, and removes
+# everything again.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+export COMPOSE_PROGRESS=quiet
+
+# Removes only what compose.yaml describes, including the volumes with the test documents.
+# shellcheck disable=SC2329 # The trap calls it.
+finish() {
+    local status=$?
+    if ((status)); then docker compose logs --no-color --tail 40 papercut papercut-anonymous paperless; fi
+    docker compose --profile tests down --volumes --timeout 2 >/dev/null 2>&1
+    exit "$status"
+}
+trap finish EXIT
+
+# Prints an API token for the admin, and one for a user with exactly the permissions the README lists.
+create_tokens() {
+    docker compose exec -T paperless python3 manage.py shell --verbosity 0 <<'PYTHON'
+from django.contrib.auth.models import Permission, User
+from rest_framework.authtoken.models import Token
+
+view = ["document", "note", "tag", "correspondent", "documenttype", "storagepath", "customfield", "paperlesstask"]
+add = ["document", "note", "tag", "correspondent", "documenttype", "storagepath"]
+names = [f"view_{kind}" for kind in view] + [f"add_{kind}" for kind in add] + ["change_document", "delete_document"]
+user = User.objects.create_user("papercut")
+user.user_permissions.set(Permission.objects.filter(codename__in=names))
+for owner in [User.objects.get(username="admin"), user]:
+    print(Token.objects.create(user=owner).key)
+PYTHON
+}
+
+echo 'Starting Paperless and building the images ...'
+docker compose --profile tests build --quiet &
+build=$!
+docker compose up --detach paperless
+wait "$build"
+docker compose up --detach --wait paperless
+tokens=$(create_tokens)
+{ read -r PAPERLESS_ADMIN_TOKEN && read -r PAPERLESS_TOKEN; } <<<"$tokens"
+export PAPERLESS_ADMIN_TOKEN PAPERLESS_TOKEN
+docker compose up --detach --wait papercut papercut-anonymous
+
+failed=0
+docker compose run --rm --no-deps -T tests || failed=1
+for version in 2025-11-25 2026-07-28; do
+    if output=$(docker compose run --rm --no-deps -T conformance server --url http://localhost:8080/mcp \
+        --suite all --spec-version "$version" --expected-failures /expected-failures.yaml 2>&1); then
+        echo "ok    MCP conformance $version"
+    else
+        echo "FAIL  MCP conformance $version"
+        echo "$output"
+        failed=1
+    fi
+done
+exit "$failed"
